@@ -73,6 +73,32 @@ final class BackedEnumConversionTest extends TestCase
         $this->assertSame('["admin","guest","editor"]', $entity->roles->toValue());
         $this->assertSame('["admin","guest","editor"]', json_encode($entity->roles, JSON_THROW_ON_ERROR));
     }
+
+    public function testNonNullBackedEnumAndRequiredNestedBeanCanBeConstructed(): void
+    {
+        $entity = new NonNullEnumEntity(['status' => 1, 'role' => 'editor']);
+        $this->assertSame(NativeIntStatus::Enabled, $entity->status);
+        $this->assertSame(NativeStringRole::Editor, $entity->role);
+        $this->assertFalse($entity->hasChange());
+
+        // 未传值时保持未初始化，不提前抛异常
+        $empty = new NonNullEnumEntity();
+        $this->assertSame(['status' => null, 'role' => null], $empty->toArray());
+        $empty->setData(['status' => 0, 'role' => 'guest']);
+        $this->assertSame(NativeIntStatus::Disabled, $empty->status);
+        $this->assertTrue($empty->hasChange('status'));
+    }
+}
+
+class NonNullEnumEntity extends AbstractEntity
+{
+    #[Property(convertObject: NativeIntStatus::class)]
+    public NativeIntStatus $status;
+
+    #[Property(convertObject: NativeStringRole::class)]
+    public NativeStringRole $role;
+
+    public function tableName(): string { return 'non_null_enum_entity'; }
 }
 
 enum NativeIntStatus: int

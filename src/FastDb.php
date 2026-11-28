@@ -372,7 +372,7 @@ class FastDb
     public function preConnect(): void
     {
         foreach ($this->configs as $name => $config) {
-            ($this->pools[$name] ??= new Pool($config))->keepMin();
+            ($this->pools[$name] ??= new Pool(clone $config))->keepMin();
         }
     }
 }

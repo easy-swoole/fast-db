@@ -62,7 +62,7 @@ abstract class AbstractEntity implements JsonSerializable
 
     function __construct(array|null $data = null)
     {
-        $this->init();
+        $this->init($data);
         if(!empty($data)){
             // 构造数据同时作为比较基准，避免从数据库加载的字段被误判为待更新。
             $this->setData($data,true);
@@ -553,21 +553,39 @@ abstract class AbstractEntity implements JsonSerializable
 
     // 内部实现按初始化、结果组装、写入与关联处理的顺序集中放置。
 
-    private function init()
+    private function init(?array $data = null)
     {
         $this->entityState = new EntityState();
         $entityRef = ReflectionCache::getInstance()->parseEntity(static::class);
+        $hook = $entityRef->getOnInitialize();
+        $hasData = !empty($data);
         // 通过缓存的属性元数据初始化字段，并建立默认值的比较基准。
         foreach ($entityRef->allProperties() as $property) {
             $name = $property->name;
-            $value = FieldCodec::assign($property, $property->getDefaultValue());
+            // 无 OnInitialize 钩子且构造数据已提供该字段时，交由 setData() 一次完成赋值与基准建立，避免双倍转换。
+            if ($hasData && $hook === null && array_key_exists($name, $data)) {
+                continue;
+            }
+            $defaultValue = $property->getDefaultValue();
+            // 非空无默认值的 BackedEnum 无法由 null 构造，保持未初始化等待赋值（与非空标量一致）。
+            if ($defaultValue === null && !$property->allowNull
+                && ($property->convertMode === Property::CONVERT_BACKED_ENUM_INT
+                    || $property->convertMode === Property::CONVERT_BACKED_ENUM_STRING)) {
+                $this->entityState->baseline[$name] = null;
+                continue;
+            }
+            // 有 OnInitialize 钩子但构造数据已提供该转换字段且无声明默认值时，跳过无效的 null 转换。
+            if ($hasData && $defaultValue === null && $property->convertObject !== null && array_key_exists($name, $data)) {
+                $this->entityState->baseline[$name] = null;
+                continue;
+            }
+            $value = FieldCodec::assign($property, $defaultValue);
             if ($value !== null || $property->allowNull) {
                 $this->{$name} = $value;
             }
             // 类型属性可能在赋值时转换默认值，按实际属性值建立比较基准。
             $this->entityState->baseline[$name] = FieldCodec::compare($this->{$name} ?? null);
         }
-        $hook = $entityRef->getOnInitialize();
         if ($hook !== null) {
             $this->callHook($hook);
         }
@@ -636,9 +654,14 @@ abstract class AbstractEntity implements JsonSerializable
 
         $list = [];
         $db = $returnAsArray ? null : FastDb::getInstance();
+        $hasInitHook = !$returnAsArray
+            && ReflectionCache::getInstance()->parseEntity(static::class)->getOnInitialize() !== null;
         // 回填使用查询连接，避免实体初始化时的选库影响调用方。
         $connectionToRestore = $db?->selectConnection();
         try {
+            if ($db !== null) {
+                $db->selectConnection($queryConnection);
+            }
             foreach ($rows as $item) {
                 foreach ($hideFields as $field) {
                     unset($item[$field]);
@@ -648,8 +671,10 @@ abstract class AbstractEntity implements JsonSerializable
                     continue;
                 }
 
-                // 上一条记录的初始化钩子可能切库，每条记录都从查询连接开始回填。
-                $db->selectConnection($queryConnection);
+                // 仅当存在初始化钩子可能切库时，每条记录重置为查询连接。
+                if ($hasInitHook) {
+                    $db->selectConnection($queryConnection);
+                }
                 $entity = self::hydrateEntity(static::class, $item);
                 $entity->inheritedOutput = $inheritedOutput;
                 $list[] = $entity;
@@ -807,16 +832,20 @@ abstract class AbstractEntity implements JsonSerializable
         if ($relate->configure !== null) {
             $this->{$relate->configure}($builder);
         }
-        $target = new $relate->targetEntity();
-        $tableName ??= $target->tableName();
-        $connectionName = FastDb::getInstance()->selectConnection();
-        $parentValue = FieldCodec::compare($this->{$parentField});
         $fields = $query->getFields();
         $returnAsArray = $fields['returnAsArray'] ?? false;
+        $needsTarget = $relate->type === RelationType::One && !$returnAsArray;
+        $target = null;
+        if ($needsTarget || $tableName === null) {
+            $target = new $relate->targetEntity();
+            $tableName ??= $target->tableName();
+        }
+        $connectionName = FastDb::getInstance()->selectConnection();
+        $parentValue = FieldCodec::compare($this->{$parentField});
         // 一对一实体直接填充已构造的目标实例。
         return new RelationPlan($relate, $tableName, $builder, $fields['fields'] ?? null,
             $returnAsArray, $connectionName, $parentValue,
-            $relate->type === RelationType::One && !$returnAsArray ? $target : null);
+            $needsTarget ? $target : null);
     }
 
     private function loadRelation(RelationType $expectedType, ?Relate $relate, ?string $tableName): mixed

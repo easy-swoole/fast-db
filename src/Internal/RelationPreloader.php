@@ -190,13 +190,21 @@ final class RelationPreloader
             }
             // 派生表只承载数字位置；键仍作为常量参数比较，保留类型及 collation 规则。
             $builder->join($keys, QueryBuilder::rawExpression('(' . implode(' OR ', $conditions) . ')', $parameters), 'INNER');
-            $builder->groupExistingWhere()->whereGroup(static function (QueryBuilder $query) use ($batch, $foreign): void {
-                foreach ($batch as $value) {
-                    if ($value === null) {
-                        $query->whereNull($foreign, 'OR');
-                    } else {
-                        $query->where($foreign, $value, '=', 'OR');
-                    }
+            $nonNullValues = [];
+            $hasNull = false;
+            foreach ($batch as $value) {
+                if ($value === null) {
+                    $hasNull = true;
+                } else {
+                    $nonNullValues[] = $value;
+                }
+            }
+            $builder->groupExistingWhere()->whereGroup(static function (QueryBuilder $query) use ($nonNullValues, $hasNull, $foreign): void {
+                if ($nonNullValues !== []) {
+                    $query->whereIn($foreign, $nonNullValues);
+                }
+                if ($hasNull) {
+                    $query->whereNull($foreign, $nonNullValues !== [] ? 'OR' : 'AND');
                 }
             })
                 ->get($plan->tableName, null, $columns);
