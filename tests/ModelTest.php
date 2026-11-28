@@ -572,7 +572,7 @@ final class ModelTest extends BaseTestCase
         $sex     = SexEnum::MALE;
         $model   = new StudentInfoModel([
             'studentId' => 1,
-            'address'   => $address->toValue(),
+            'address'   => $address->toArray(),
             'sex'       => $sex->toValue(),
             'note'      => 'this is note',
         ]);
