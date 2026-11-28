@@ -164,7 +164,17 @@ final class ConvertListTest extends TestCase
         $this->assertSame(['2026-11-28 21:00:00', '2026-11-29 08:30:00'], $collected);
         $this->assertSame('["2026-11-28 21:00:00","2026-11-29 08:30:00"]', $list->toValue());
         $this->assertSame('["2026-11-28 21:00:00","2026-11-29 08:30:00"]', json_encode($list, JSON_THROW_ON_ERROR));
+
+        // 嵌套 ConvertList 优先走 JsonSerializable，不双重编码 JSON
+        $nested = NestedConvertList::toObject([[1, 2], [3]]);
+        $this->assertSame('[[1,2],[3]]', $nested->toValue());
+        $this->assertSame('[[1,2],[3]]', json_encode($nested, JSON_THROW_ON_ERROR));
     }
+}
+
+class NestedConvertList extends ConvertList
+{
+    protected static function itemClass(): ?string { return ConvertList::class; }
 }
 
 class ListUserBean extends SplBean

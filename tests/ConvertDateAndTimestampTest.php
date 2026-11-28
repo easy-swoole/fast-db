@@ -84,6 +84,36 @@ final class ConvertDateAndTimestampTest extends TestCase
         $this->assertSame('2000-05-21', $entity->birthday->toValue());
         $this->assertSame(1732800060, $entity->loginAt->toValue());
     }
+
+    public function testOnInitializeCanSafelyReadNullableConvertedPropertyWhenDataIsProvided(): void
+    {
+        $entity = new OnInitReadsNullableListEntity(['tags' => [1, 2], 'requiredTags' => [3, 4]]);
+        $this->assertNull($entity->tagsSeenInInit);
+        $this->assertSame(0, $entity->requiredTagsLenInInit);
+        $this->assertSame([1, 2], $entity->tags->toArray());
+        $this->assertSame([3, 4], $entity->requiredTags->toArray());
+    }
+}
+
+#[\EasySwoole\FastDb\Attributes\Hook\OnInitialize('onInit')]
+class OnInitReadsNullableListEntity extends AbstractEntity
+{
+    #[Property(convertObject: \EasySwoole\FastDb\Convert\ConvertList::class)]
+    public ?\EasySwoole\FastDb\Convert\ConvertList $tags;
+
+    #[Property(convertObject: \EasySwoole\FastDb\Convert\ConvertList::class)]
+    public \EasySwoole\FastDb\Convert\ConvertList $requiredTags;
+
+    public mixed $tagsSeenInInit = 'not-called';
+    public int $requiredTagsLenInInit = -1;
+
+    protected function onInit(): void
+    {
+        $this->tagsSeenInInit = $this->tags;
+        $this->requiredTagsLenInInit = $this->requiredTags->length();
+    }
+
+    public function tableName(): string { return 'on_init_reads_nullable_list'; }
 }
 
 class DateAndTimestampEntity extends AbstractEntity

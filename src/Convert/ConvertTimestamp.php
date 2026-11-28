@@ -15,6 +15,11 @@ class ConvertTimestamp extends DateTime implements ConvertBeanInterface
                 $data = (int)$trimmed;
             }
         }
+        if (is_int($data)) {
+            $date = new static();
+            $date->setTimestamp($data);
+            return $date;
+        }
 
         return static::createFromInterface(ConvertDateTime::toObject($data));
     }

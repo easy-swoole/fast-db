@@ -120,7 +120,7 @@ class ConvertList implements ConvertBeanInterface, JsonSerializable, IteratorAgg
     {
         $items = static::itemClass() === null ? $this->list : array_values($this->list);
         foreach ($items as $key => $item) {
-            if ($item instanceof SplBean) {
+            if ($item instanceof JsonSerializable) {
                 $items[$key] = $item->jsonSerialize();
             } elseif ($item instanceof ConvertBeanInterface) {
                 $items[$key] = $item->toValue();

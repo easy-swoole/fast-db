@@ -574,11 +574,6 @@ abstract class AbstractEntity implements JsonSerializable
                 $this->entityState->baseline[$name] = null;
                 continue;
             }
-            // 有 OnInitialize 钩子但构造数据已提供该转换字段且无声明默认值时，跳过无效的 null 转换。
-            if ($hasData && $defaultValue === null && $property->convertObject !== null && array_key_exists($name, $data)) {
-                $this->entityState->baseline[$name] = null;
-                continue;
-            }
             $value = FieldCodec::assign($property, $defaultValue);
             if ($value !== null || $property->allowNull) {
                 $this->{$name} = $value;
@@ -654,14 +649,9 @@ abstract class AbstractEntity implements JsonSerializable
 
         $list = [];
         $db = $returnAsArray ? null : FastDb::getInstance();
-        $hasInitHook = !$returnAsArray
-            && ReflectionCache::getInstance()->parseEntity(static::class)->getOnInitialize() !== null;
-        // 回填使用查询连接，避免实体初始化时的选库影响调用方。
+        // 回填使用查询连接，避免实体初始化或属性转换器中的选库影响调用方。
         $connectionToRestore = $db?->selectConnection();
         try {
-            if ($db !== null) {
-                $db->selectConnection($queryConnection);
-            }
             foreach ($rows as $item) {
                 foreach ($hideFields as $field) {
                     unset($item[$field]);
@@ -671,10 +661,8 @@ abstract class AbstractEntity implements JsonSerializable
                     continue;
                 }
 
-                // 仅当存在初始化钩子可能切库时，每条记录重置为查询连接。
-                if ($hasInitHook) {
-                    $db->selectConnection($queryConnection);
-                }
+                // 上一条记录的初始化钩子、属性转换器或嵌套 SplBean::initialize() 均可能切库，每条记录重置为查询连接。
+                $db->selectConnection($queryConnection);
                 $entity = self::hydrateEntity(static::class, $item);
                 $entity->inheritedOutput = $inheritedOutput;
                 $list[] = $entity;
