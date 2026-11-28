@@ -394,7 +394,7 @@ $action = $config->getTransactionRecycleAction();
 | 参数 | 含义 |
 | --- | --- |
 | `defaultValue` | 实体初始化默认值 |
-| `convertObject` | 继承 `EasySwoole\Spl\SplBean` 或实现 `EasySwoole\Spl\AbstractInterface\ConvertBeanInterface` 的类或枚举 |
+| `convertObject` | 继承 `EasySwoole\Spl\SplBean`、PHP 原生 `BackedEnum` 或实现 `EasySwoole\Spl\AbstractInterface\ConvertBeanInterface` 的类/枚举 |
 
 ```php
 use EasySwoole\FastDb\Attributes\PrimaryKey;
@@ -1152,6 +1152,30 @@ $user->update(); // nullable 字段清空为 SQL NULL。
 
 转换器拒绝空字符串、不支持的输入类型和标准 MySQL 格式中的无效日期，例如零日期。标准 MySQL 字符串在校验后直接返回解析实例，保留默认时区与微秒。其他日期字符串及夏令时的本地时间解释沿用 PHP `DateTime` 规则。
 
+### ConvertDate
+
+`ConvertDate` 继承 `ConvertDateTime`，用于 MySQL `DATE` 字段。解析后时间部分固定归零到 `00:00:00`，`toValue()` 固定输出 `Y-m-d`（拒绝零日期与无效日期）：
+
+```php
+use EasySwoole\FastDb\Attributes\Property;
+use EasySwoole\FastDb\Convert\ConvertDate;
+
+#[Property(convertObject: ConvertDate::class)]
+public ?ConvertDate $birthday;
+```
+
+### ConvertTimestamp
+
+`ConvertTimestamp` 继承 PHP `DateTime` 并实现 `ConvertBeanInterface`，用于 MySQL `INT` Unix 秒级时间戳字段。`toObject()` 兼容整数时间戳、纯整数字符串、`DateTimeInterface` 与日期字符串，`toValue()` 返回整型时间戳 `int`：
+
+```php
+use EasySwoole\FastDb\Attributes\Property;
+use EasySwoole\FastDb\Convert\ConvertTimestamp;
+
+#[Property(convertObject: ConvertTimestamp::class)]
+public ?ConvertTimestamp $loginAt;
+```
+
 ### SplBean（JSON 对象字段）
 
 实体字段可直接指定任意 `EasySwoole\Spl\SplBean` 子类作为 `convertObject`，无需额外继承基类：
@@ -1209,9 +1233,22 @@ public TolerantTags $tags;
 
 示例仅降级 JSON 解析错误；结构错误、类型化列表元素校验和 Bean 初始化异常继续抛出。若业务也要处理结构错误，可在子类中明确增加对应的处理规则。FastDb 不统一吞掉转换异常，也不提供全局自动降级策略。
 
-### 自定义转换对象与枚举
+### 原生 BackedEnum 与自定义转换对象
 
-实现 `EasySwoole\Spl\AbstractInterface\ConvertBeanInterface`，提供 `toObject(mixed $data)` 和 `toValue()`：
+PHP 8.1+ 原生 `BackedEnum`（`int` / `string`）可直接用于 `#[Property(convertObject: ...)]` 和 `ConvertList::itemClass()`，无需实现接口：
+
+```php
+enum UserStatus: int
+{
+    case Disabled = 0;
+    case Enabled = 1;
+}
+
+#[Property(convertObject: UserStatus::class)]
+public ?UserStatus $status;
+```
+
+如需自定义容错或非标准映射逻辑，可实现 `EasySwoole\Spl\AbstractInterface\ConvertBeanInterface`（优先级高于原生 `BackedEnum`），提供 `toObject(mixed $data)` 和 `toValue()`：
 
 ```php
 use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;

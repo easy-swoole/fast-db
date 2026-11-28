@@ -3,18 +3,26 @@
 namespace EasySwoole\FastDb\Attributes;
 
 use Attribute;
+use BackedEnum;
 use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
 use EasySwoole\Spl\SplBean;
 use ReflectionClass;
+use ReflectionEnum;
 use UnitEnum;
 
 #[Attribute(Attribute::TARGET_PROPERTY)]
 class Property
 {
+    public const CONVERT_NONE = 0;
+    public const CONVERT_INTERFACE = 1;
+    public const CONVERT_SPL_BEAN = 2;
+    public const CONVERT_BACKED_ENUM_STRING = 3;
+    public const CONVERT_BACKED_ENUM_INT = 4;
+
     public readonly string $name;
     public readonly bool $allowNull;
-    public readonly bool $convertByInterface;
+    public readonly int $convertMode;
     private mixed $defaultValue;
 
     public function __construct(
@@ -22,20 +30,32 @@ class Property
         public readonly ?string $convertObject = null,
     ){
         $this->defaultValue = $defaultValue;
-        $convertByInterface = false;
+        $convertMode = self::CONVERT_NONE;
         if($this->convertObject){
             $ref = new ReflectionClass($this->convertObject);
-            if ($ref->isAbstract()) {
-                throw new RuntimeError("{$this->convertObject} cannot be abstract");
-            }
             if ($ref->implementsInterface(ConvertBeanInterface::class)) {
-                $convertByInterface = true;
-            } elseif (!$ref->isSubclassOf(SplBean::class)) {
-                $msg = "{$this->convertObject} must extend " . SplBean::class . ' or implement ' . ConvertBeanInterface::class;
+                if (!$ref->isEnum() && $ref->isAbstract()) {
+                    throw new RuntimeError("{$this->convertObject} cannot be abstract");
+                }
+                $convertMode = self::CONVERT_INTERFACE;
+            } elseif ($ref->implementsInterface(BackedEnum::class)) {
+                $backingType = (new ReflectionEnum($this->convertObject))->getBackingType()?->getName();
+                $convertMode = $backingType === 'int'
+                    ? self::CONVERT_BACKED_ENUM_INT
+                    : self::CONVERT_BACKED_ENUM_STRING;
+            } elseif ($ref->isSubclassOf(SplBean::class)) {
+                if ($ref->isAbstract()) {
+                    throw new RuntimeError("{$this->convertObject} cannot be abstract");
+                }
+                $convertMode = self::CONVERT_SPL_BEAN;
+            } else {
+                $msg = "{$this->convertObject} must extend " . SplBean::class
+                    . ', be a ' . BackedEnum::class
+                    . ', or implement ' . ConvertBeanInterface::class;
                 throw new RuntimeError($msg);
             }
         }
-        $this->convertByInterface = $convertByInterface;
+        $this->convertMode = $convertMode;
     }
 
     /** @internal 反射只在缓存前补齐一次字段信息。 */
