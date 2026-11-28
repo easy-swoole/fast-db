@@ -6,8 +6,8 @@ namespace EasySwoole\FastDb\Tests;
 
 use DateTimeZone;
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
-use EasySwoole\FastDb\AbstractInterface\ConvertDateTime;
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
+use EasySwoole\FastDb\Convert\ConvertDateTime;
+use EasySwoole\FastDb\Convert\ConvertList;
 use EasySwoole\FastDb\Attributes\Property;
 use EasySwoole\FastDb\Utility\ReflectionCache;
 use Error;

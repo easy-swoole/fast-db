@@ -6,7 +6,7 @@ namespace EasySwoole\FastDb\Tests;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use EasySwoole\FastDb\AbstractInterface\ConvertDateTime;
+use EasySwoole\FastDb\Convert\ConvertDateTime;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;

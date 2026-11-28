@@ -4,8 +4,8 @@ declare(strict_types=1);
 namespace EasySwoole\FastDb\Tests;
 
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
-use EasySwoole\FastDb\AbstractInterface\ConvertBean;
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
+use EasySwoole\FastDb\Convert\ConvertList;
+use EasySwoole\Spl\SplBean;
 use EasySwoole\FastDb\Attributes\Hook\OnUpdate;
 use EasySwoole\FastDb\Attributes\PrimaryKey;
 use EasySwoole\FastDb\Attributes\Property;
@@ -247,7 +247,7 @@ class ChangesRecord extends AbstractEntity
     protected function beforeUpdate(): void { self::$updates++; }
 }
 
-class ChangesProfile extends ConvertBean
+class ChangesProfile extends SplBean
 {
     public string $city = '';
 }

@@ -11,9 +11,9 @@ declare(strict_types=1);
 
 namespace EasySwoole\FastDb\Tests\Model;
 
-use EasySwoole\FastDb\AbstractInterface\ConvertBean;
+use EasySwoole\Spl\SplBean;
 
-class Address extends ConvertBean
+class Address extends SplBean
 {
     public $city;
     public $province;

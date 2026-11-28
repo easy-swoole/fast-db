@@ -394,7 +394,7 @@ $action = $config->getTransactionRecycleAction();
 | 参数 | 含义 |
 | --- | --- |
 | `defaultValue` | 实体初始化默认值 |
-| `convertObject` | 实现 `ConvertObjectInterface` 的类或枚举 |
+| `convertObject` | 继承 `EasySwoole\Spl\SplBean` 或实现 `EasySwoole\Spl\AbstractInterface\ConvertBeanInterface` 的类或枚举 |
 
 ```php
 use EasySwoole\FastDb\Attributes\PrimaryKey;
@@ -715,7 +715,7 @@ $stored = User::findRecord(['email' => 'a@example.com']); // 取得实际记录 
 
 ### 检查待保存修改
 
-`hasChange(?string $field = null): bool` 检查全部或指定映射字段是否相对比较基准发生变化；未映射或不存在的字段返回 false。`getChanges(): array` 返回全部变化字段的当前属性值，与直接访问属性一致。`ConvertBean`、`ConvertList` 等转换字段返回属性持有的同一个对象，不转成 JSON、不克隆；普通数组仍返回数组。变更比较使用转换对象的 `toValue()` 结果。
+`hasChange(?string $field = null): bool` 检查全部或指定映射字段是否相对比较基准发生变化；未映射或不存在的字段返回 false。`getChanges(): array` 返回全部变化字段的当前属性值，与直接访问属性一致。`SplBean`、`ConvertList` 等转换字段返回属性持有的同一个对象，不转成 JSON、不克隆；普通数组仍返回数组。变更比较使用转换对象的 `toValue()` 或 `SplBean::__toString()` 结果。
 
 ```php
 $user = User::findRecord(1); // 假设当前 name 为 Alice，score 为 1。
@@ -755,7 +755,7 @@ if ($user !== null) {
 `update()`：
 
 - 以对象的比较基准识别已变化字段。
-- 对 `ConvertObjectInterface` 属性调用 `toValue()`。
+- 对 `ConvertBeanInterface` 属性调用 `toValue()`，对 `SplBean` 属性调用 `__toString()`。
 - 使用主键定位记录。查询回填的实体须保留原主键，额外 WHERE 条件会先整体分组，再与主键条件组合。
 - 有实际变更且影响行数大于 0 时返回 `true`，影响行数为 0 时返回 `false`；没有待写入变更时返回 `true` 并跳过 SQL。
 - 成功后仅同步本次写入字段的比较基准，未被字段筛选选中的变更仍待保存；失败不接受新的基准。
@@ -991,7 +991,7 @@ unset($result[1]); // 保留其他元素的键。
 在自己的实体中声明：
 
 ```php
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
+use EasySwoole\FastDb\Convert\ConvertList;
 
 #[Property(convertObject: ConvertList::class)]
 public ?ConvertList $tags;
@@ -1016,12 +1016,15 @@ $user->update(); // nullable 属性可清空到 SQL NULL。
 
 `ConvertList::toObject()` 接收 PHP 数组或解码结果为数组的 JSON 字符串；直接传入 PHP `null` 保留默认空列表约定。非法 JSON 抛出 `JsonException`，其他输入类型或 JSON 标量抛出 `InvalidArgumentException`。普通列表与类型化列表的 JSON 编码均使用 `JSON_THROW_ON_ERROR`；非法 UTF-8、NAN、INF 等编码错误会抛出 `JsonException`，不会转换为空字符串或自动替换业务数据。`append(null)` 不追加。`first()` 返回第一个实际存在的元素，空列表返回 null，不要求数组键从 0 开始。`remove()` 会保留原数组键，删除后 JSON 编码可能呈现对象形式；需要列表 JSON 时可先使用 `array_values()` 整理数据并重新赋值。
 
-#### Bean 列表
+#### Bean / 值对象列表
 
-通过子类的 `itemClass()` 指定元素类型，支持 `SplBean` 及其子类（包括 `ConvertBean`）：
+通过子类的 `itemClass()` 指定元素类型，支持 `SplBean` 子类与 `ConvertBeanInterface` 实现类（如 `ConvertDateTime`、自定义值对象）：
 
 ```php
-class UserBean extends ConvertBean
+use EasySwoole\FastDb\Convert\ConvertList;
+use EasySwoole\Spl\SplBean;
+
+class UserBean extends SplBean
 {
     public string $name = '';
 }
@@ -1043,30 +1046,31 @@ $model->setData(['users' => '[{"name":"张三"}]']);
 $model->users->first()->name = '李四';
 $model->users->append(['name' => '王五']);
 $model->users->append(new UserBean(['name' => '赵六']));
-$model->update(); // Bean 的修改会参与字段变更检测，保存为 JSON 数组。
+count($model->users); // 支持 Countable 与 foreach 遍历
+$model->update();     // Bean 的修改会参与字段变更检测，保存为 JSON 数组。
 ```
 
-`toArray()` 返回 Bean 元素数组；`toValue()` 返回 JSON 数组字符串，元素不会被重复编码成 JSON 字符串。初始化和 `append()` 接收元素数组或指定类型的 Bean，已有 Bean 保留原实例，其他元素类型抛出 `InvalidArgumentException`；`append(null)` 仍忽略。类型化列表删除元素后，`toValue()` 会重新排列键，保持 JSON 数组格式。普通 `ConvertList` 的行为保持不变。
+`ConvertList` 实现 `ConvertBeanInterface`、`JsonSerializable`、`IteratorAggregate` 与 `Countable`：`toArray()` 返回元素数组；`toValue()` 返回 JSON 数组字符串（`JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES`），元素不会被重复编码。初始化和 `append()` 接收数组或目标实例（对 `ConvertBeanInterface` 元素交给其 `toObject()` 处理），已有目标实例保留原引用；`append(null)` 仍忽略。类型化列表删除元素后，`toValue()` 会重新排列键，保持 JSON 数组格式。
 
 #### Bean 列表内嵌套 Bean
 
-Bean 内部的属性可以继续转换为另一个 Bean。实体字段使用 FastDb 的 `#[Property]`，Bean 内部属性使用 SPL 的 `#[ConvertBean]`；下面将 SPL 注解起别名为 `NestedBean`，避免与 FastDb 的 `ConvertBean` 基类重名。
+Bean 内部的属性可以继续通过 SPL 的 `#[ConvertBean]` / `#[ConvertBeanList]` 转换为嵌套 Bean 或嵌套列表：
 
 ```php
-use EasySwoole\FastDb\AbstractInterface\ConvertBean;
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
-use EasySwoole\Spl\Attribute\ConvertBean as NestedBean;
+use EasySwoole\FastDb\Convert\ConvertList;
+use EasySwoole\Spl\Attribute\ConvertBean;
+use EasySwoole\Spl\SplBean;
 
-class UserAddress extends ConvertBean
+class UserAddress extends SplBean
 {
     public string $city = '';
 }
 
-class MemberBean extends ConvertBean
+class MemberBean extends SplBean
 {
     public string $name = '';
 
-    #[NestedBean(UserAddress::class)]
+    #[ConvertBean(UserAddress::class)]
     public ?UserAddress $address;
 }
 
@@ -1119,10 +1123,10 @@ $model->update(); // 追加元素时也会转换嵌套的 address。
 
 ### ConvertDateTime
 
-`ConvertDateTime` 继承 PHP `DateTime` 并实现 `ConvertObjectInterface`，用于 MySQL `DATETIME` / `DATETIME(fsp)` 字段。
+`ConvertDateTime` 继承 PHP `DateTime` 并实现 `ConvertBeanInterface`，用于 MySQL `DATETIME` / `DATETIME(fsp)` 字段。
 
 ```php
-use EasySwoole\FastDb\AbstractInterface\ConvertDateTime;
+use EasySwoole\FastDb\Convert\ConvertDateTime;
 use EasySwoole\FastDb\Attributes\Property;
 
 #[Property(convertObject: ConvertDateTime::class)]
@@ -1148,12 +1152,14 @@ $user->update(); // nullable 字段清空为 SQL NULL。
 
 转换器拒绝空字符串、不支持的输入类型和标准 MySQL 格式中的无效日期，例如零日期。标准 MySQL 字符串在校验后直接返回解析实例，保留默认时区与微秒。其他日期字符串及夏令时的本地时间解释沿用 PHP `DateTime` 规则。
 
-### ConvertBean
+### SplBean（JSON 对象字段）
+
+实体字段可直接指定任意 `EasySwoole\Spl\SplBean` 子类作为 `convertObject`，无需额外继承基类：
 
 ```php
-use EasySwoole\FastDb\AbstractInterface\ConvertBean;
+use EasySwoole\Spl\SplBean;
 
-class Address extends ConvertBean
+class Address extends SplBean
 {
     public ?string $city = null;
     public ?string $province = null;
@@ -1167,18 +1173,18 @@ class Address extends ConvertBean
 public ?Address $address;
 ```
 
-`ConvertBean` 继承 `SplBean`，可从解码结果为数组的 JSON 或 PHP 数组恢复字段，`toValue()` 返回其字符串表示，用于数据库存储。直接传入 PHP `null` 仍按默认对象初始化；非法 JSON 抛出 `JsonException`，其他输入类型或 JSON 标量抛出 `InvalidArgumentException`。必须为模型增加相应的数据库字段。
+`SplBean` 字段可从解码结果为数组的 JSON 或 PHP 数组恢复，写入数据库及脏检查时调用 `__toString()` 序列化为 JSON 字符串。非空属性传入 PHP `null` 时按默认对象初始化；非法 JSON 抛出 `JsonException`，其他输入类型或 JSON 标量抛出 `InvalidArgumentException`。必须为模型增加相应的数据库字段。
 
 ### 严格解析与业务降级
 
-`ConvertBean` 和 `ConvertList` 的 JSON 解析使用 `JSON_THROW_ON_ERROR`。空字符串、损坏文本、非法 UTF-8 和超出解析深度的 JSON 都会抛出 `JsonException`。合法 JSON 的 `null`、布尔值、数字或字符串不符合这两个转换器的数据结构要求，会抛出 `InvalidArgumentException`；JSON 对象和数组仍解码为 PHP 数组。PHP `null` 与 JSON 文本 `'null'` 分别按上述默认值和结构规则处理。
+`SplBean` 和 `ConvertList` 的 JSON 解析使用 `JSON_THROW_ON_ERROR`。空字符串、损坏文本、非法 UTF-8 和超出解析深度的 JSON 都会抛出 `JsonException`。合法 JSON 的 `null`、布尔值、数字或字符串不符合数据结构要求，会抛出 `InvalidArgumentException`；JSON 对象和数组仍解码为 PHP 数组。PHP `null` 与 JSON 文本 `'null'` 分别按上述默认值和结构规则处理。
 
 实体构造、`setData()` 和查询结果转换会向调用方传播这些异常。实体可空属性接收 PHP `null` 时仍保留 null，不调用转换器；非空属性使用转换器定义的默认对象或空列表约定。
 
 需要“解析失败时返回空列表”等降级行为时，由业务继承转换器并在属性上显式选择：
 
 ```php
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
+use EasySwoole\FastDb\Convert\ConvertList;
 use EasySwoole\FastDb\Attributes\Property;
 
 class TolerantTags extends ConvertList
@@ -1199,18 +1205,18 @@ class TolerantTags extends ConvertList
 public TolerantTags $tags;
 ```
 
-`ConvertBean` 同样可以通过子类覆盖 `toObject()`，捕获 `JsonException` 后 `return new static([])`，使用子类定义的默认字段初始化。默认对象仍需满足业务 Bean 自身的必填字段约束。
+业务 `SplBean` 若需要自定义容错逻辑，可同时实现 `ConvertBeanInterface` 并在 `toObject()` 中自行处理 `JsonException`。
 
 示例仅降级 JSON 解析错误；结构错误、类型化列表元素校验和 Bean 初始化异常继续抛出。若业务也要处理结构错误，可在子类中明确增加对应的处理规则。FastDb 不统一吞掉转换异常，也不提供全局自动降级策略。
 
 ### 自定义转换对象与枚举
 
-实现 `ConvertObjectInterface`，提供 `toObject(mixed $data)` 和 `toValue()`：
+实现 `EasySwoole\Spl\AbstractInterface\ConvertBeanInterface`，提供 `toObject(mixed $data)` 和 `toValue()`：
 
 ```php
-use EasySwoole\FastDb\AbstractInterface\ConvertObjectInterface;
+use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
 
-enum UserState: int implements ConvertObjectInterface
+enum UserState: int implements ConvertBeanInterface
 {
     case Disabled = 0;
     case Enabled = 1;

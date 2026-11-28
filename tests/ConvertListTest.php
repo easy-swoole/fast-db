@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace EasySwoole\FastDb\Tests;
 
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
-use EasySwoole\FastDb\AbstractInterface\ConvertBean;
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
+use EasySwoole\FastDb\Convert\ConvertDateTime;
+use EasySwoole\FastDb\Convert\ConvertList;
 use EasySwoole\FastDb\Attributes\Property;
 use EasySwoole\FastDb\Utility\ReflectionCache;
 use EasySwoole\Spl\SplBean;
@@ -149,11 +149,32 @@ final class ConvertListTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         new InvalidBeanList([]);
     }
+
+    public function testSupportsConvertBeanInterfaceItemsAndStandardCollectionInterfaces(): void
+    {
+        $list = DateTimeList::toObject(['2026-11-28 21:00:00', '2026-11-29 08:30:00']);
+        $this->assertCount(2, $list);
+        $this->assertSame($list, DateTimeList::toObject($list));
+        $this->assertInstanceOf(ConvertDateTime::class, $list->first());
+
+        $collected = [];
+        foreach ($list as $item) {
+            $collected[] = $item->toValue();
+        }
+        $this->assertSame(['2026-11-28 21:00:00', '2026-11-29 08:30:00'], $collected);
+        $this->assertSame('["2026-11-28 21:00:00","2026-11-29 08:30:00"]', $list->toValue());
+        $this->assertSame('["2026-11-28 21:00:00","2026-11-29 08:30:00"]', json_encode($list, JSON_THROW_ON_ERROR));
+    }
 }
 
-class ListUserBean extends ConvertBean
+class ListUserBean extends SplBean
 {
     public string $name = '';
+}
+
+class DateTimeList extends ConvertList
+{
+    protected static function itemClass(): ?string { return ConvertDateTime::class; }
 }
 
 class UserBeanList extends ConvertList

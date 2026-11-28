@@ -1,13 +1,14 @@
 <?php
 
-namespace EasySwoole\FastDb\AbstractInterface;
+namespace EasySwoole\FastDb\Convert;
 
 use DateTime;
 use DateTimeInterface;
+use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
 use InvalidArgumentException;
 
 
-class ConvertDateTime extends DateTime implements ConvertObjectInterface
+class ConvertDateTime extends DateTime implements ConvertBeanInterface
 {
     public static function toObject(mixed $data): static
     {

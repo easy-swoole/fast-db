@@ -11,9 +11,9 @@ declare(strict_types=1);
 
 namespace EasySwoole\FastDb\Tests\Model;
 
-use EasySwoole\FastDb\AbstractInterface\ConvertObjectInterface;
+use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
 
-enum SexEnum implements ConvertObjectInterface
+enum SexEnum implements ConvertBeanInterface
 {
     case UNKNUWN;
     case MALE;

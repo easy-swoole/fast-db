@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace EasySwoole\FastDb\Tests;
 
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
-use EasySwoole\FastDb\AbstractInterface\ConvertBean;
-use EasySwoole\FastDb\AbstractInterface\ConvertList;
+use EasySwoole\FastDb\Convert\ConvertList;
 use EasySwoole\FastDb\Attributes\Property;
+use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
+use EasySwoole\Spl\SplBean;
 use InvalidArgumentException;
 use JsonException;
 use LogicException;
@@ -19,31 +20,37 @@ final class StrictConversionTest extends TestCase
 {
     public static function invalidInputs(): iterable
     {
-        foreach ([StrictJsonBean::class, ConvertList::class] as $class) {
+        foreach (['profile', 'items'] as $field) {
             foreach (['{bad', '', "\xff", str_repeat('[', 513) . str_repeat(']', 513)] as $index => $input) {
-                yield $class . ' malformed ' . $index => [$class, $input, JsonException::class];
+                yield $field . ' malformed ' . $index => [$field, $input, JsonException::class];
             }
             foreach (['null', 'false', '0', '"text"', false, 0, new stdClass()] as $index => $input) {
-                yield $class . ' unsupported ' . $index => [$class, $input, InvalidArgumentException::class];
+                yield $field . ' unsupported ' . $index => [$field, $input, InvalidArgumentException::class];
             }
         }
     }
 
     #[DataProvider('invalidInputs')]
-    public function testInvalidInputIsNotSilentlyReplaced(string $class, mixed $input, string $exception): void
+    public function testInvalidInputIsNotSilentlyReplaced(string $field, mixed $input, string $exception): void
     {
         $this->expectException($exception);
-        $class::toObject($input);
+        new StrictJsonEntity([$field => $input]);
     }
 
     public function testNullAndValidEmptyContainersKeepTheirDefaults(): void
     {
-        foreach ([null, [], '{}', '[]'] as $input) {
-            $this->assertSame('default', StrictJsonBean::toObject($input)->name);
-            $this->assertSame([], ConvertList::toObject($input)->toArray());
+        foreach ([[], '{}', '[]'] as $input) {
+            $entity = new StrictJsonEntity(['profile' => $input, 'items' => $input]);
+            $this->assertSame('default', $entity->profile->name);
+            $this->assertSame([], $entity->items->toArray());
         }
-        $this->assertSame('loaded', StrictJsonBean::toObject('{"name":"loaded"}')->name);
-        $this->assertSame(['key' => 1], ConvertList::toObject('{"key":1}')->toArray());
+        $nonNull = new NonNullStrictJsonEntity(['profile' => null, 'items' => null]);
+        $this->assertSame('default', $nonNull->profile->name);
+        $this->assertSame([], $nonNull->items->toArray());
+
+        $loaded = new StrictJsonEntity(['profile' => '{"name":"loaded"}', 'items' => '{"key":1}']);
+        $this->assertSame('loaded', $loaded->profile->name);
+        $this->assertSame(['key' => 1], $loaded->items->toArray());
     }
 
     public function testBusinessSubclassCanExplicitlyRecoverFromMalformedJson(): void
@@ -85,7 +92,7 @@ final class StrictConversionTest extends TestCase
     }
 }
 
-class StrictJsonBean extends ConvertBean
+class StrictJsonBean extends SplBean
 {
     public string $name = 'default';
 }
@@ -99,12 +106,32 @@ class TolerantJsonList extends ConvertList
     }
 }
 
-class TolerantJsonBean extends StrictJsonBean
+class TolerantJsonBean extends StrictJsonBean implements ConvertBeanInterface
 {
     public static function toObject(mixed $data): static
     {
-        try { return parent::toObject($data); }
-        catch (JsonException) { return new static([]); }
+        if ($data instanceof static) {
+            return $data;
+        }
+        if ($data === null) {
+            return new static([]);
+        }
+        if (is_string($data)) {
+            try {
+                $data = json_decode($data, true, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                return new static([]);
+            }
+        }
+        if (!is_array($data)) {
+            throw new InvalidArgumentException('TolerantJsonBean expects an array or JSON decoding to an array');
+        }
+        return new static($data);
+    }
+
+    public function toValue(): string
+    {
+        return $this->__toString();
     }
 }
 
@@ -118,4 +145,11 @@ class StrictJsonEntity extends AbstractEntity
     #[Property(convertObject: ConvertList::class)] public ?ConvertList $items;
     #[Property(convertObject: StrictJsonBean::class)] public ?StrictJsonBean $profile;
     public function tableName(): string { return 'strict_json_entity'; }
+}
+
+class NonNullStrictJsonEntity extends AbstractEntity
+{
+    #[Property(convertObject: ConvertList::class)] public ConvertList $items;
+    #[Property(convertObject: StrictJsonBean::class)] public StrictJsonBean $profile;
+    public function tableName(): string { return 'non_null_strict_json_entity'; }
 }

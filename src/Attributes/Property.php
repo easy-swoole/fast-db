@@ -3,8 +3,9 @@
 namespace EasySwoole\FastDb\Attributes;
 
 use Attribute;
-use EasySwoole\FastDb\AbstractInterface\ConvertObjectInterface;
 use EasySwoole\FastDb\Exception\RuntimeError;
+use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
+use EasySwoole\Spl\SplBean;
 use ReflectionClass;
 use UnitEnum;
 
@@ -13,6 +14,7 @@ class Property
 {
     public readonly string $name;
     public readonly bool $allowNull;
+    public readonly bool $convertByInterface;
     private mixed $defaultValue;
 
     public function __construct(
@@ -20,13 +22,20 @@ class Property
         public readonly ?string $convertObject = null,
     ){
         $this->defaultValue = $defaultValue;
+        $convertByInterface = false;
         if($this->convertObject){
             $ref = new ReflectionClass($this->convertObject);
-            if(!$ref->implementsInterface(ConvertObjectInterface::class)){
-                $msg = "{$this->convertObject} did not implement ".ConvertObjectInterface::class;
+            if ($ref->isAbstract()) {
+                throw new RuntimeError("{$this->convertObject} cannot be abstract");
+            }
+            if ($ref->implementsInterface(ConvertBeanInterface::class)) {
+                $convertByInterface = true;
+            } elseif (!$ref->isSubclassOf(SplBean::class)) {
+                $msg = "{$this->convertObject} must extend " . SplBean::class . ' or implement ' . ConvertBeanInterface::class;
                 throw new RuntimeError($msg);
             }
         }
+        $this->convertByInterface = $convertByInterface;
     }
 
     /** @internal 反射只在缓存前补齐一次字段信息。 */
