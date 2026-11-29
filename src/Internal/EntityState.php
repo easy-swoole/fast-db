@@ -39,15 +39,15 @@ final class EntityState
     }
 
     /** 数据库写入值与比较基准使用同一份转换结果。 */
-    public function changes(AbstractEntity $entity, array $properties, ?string $primaryKeyName = null,
-        mixed $primaryKeyValue = null): array
+    public function changes(AbstractEntity $entity, array $properties, ?string $primaryKeyName = null): array
     {
         $data = [];
         foreach ($properties as $property) {
             $key = $property->name;
+            // 主键仅作 WHERE 定位条件，不允许在 update() 的 SET 中写入。
+            if ($key === $primaryKeyName) { continue; }
             $old = $this->baseline[$key];
-            // 主键校验已经取得数据库值，比较时直接复用，避免重复执行转换器。
-            $current = $key === $primaryKeyName ? $primaryKeyValue : FieldCodec::compare($entity->{$key} ?? null);
+            $current = FieldCodec::compare($entity->{$key} ?? null);
             if ($current !== $old) {
                 $data[$key] = $current;
             }

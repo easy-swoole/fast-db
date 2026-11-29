@@ -345,12 +345,13 @@ abstract class AbstractEntity implements JsonSerializable
             }
             $properties = $selection->filterProperties($entityRef->allProperties(), builder: $query);
             [$primaryKeyName, $primaryKey] = $this->requirePrimaryKey($entityRef, 'update');
-            $data = $this->entityState->changes($this, $properties, $primaryKeyName, $primaryKey);
+            $data = $this->entityState->changes($this, $properties, $primaryKeyName);
             if ($data === []) { return true; }
             // 将已有条件整体分组，保证调用方的 OR 也受原主键约束。
             $query->groupExistingWhere()->where($primaryKeyName, $primaryKey)->update($tableName, $data);
             $result = FastDb::getInstance()->query($query, onQuery: $this->onQuery);
             if ($result->getAffectedRows() <= 0) { return false; }
+            $data[$primaryKeyName] = $primaryKey;
             $this->entityState->accept($data);
             return true;
         } finally {
@@ -651,6 +652,21 @@ abstract class AbstractEntity implements JsonSerializable
         $db = $returnAsArray ? null : FastDb::getInstance();
         // 回填使用查询连接，避免实体初始化或属性转换器中的选库影响调用方。
         $connectionToRestore = $db?->selectConnection();
+        $needsPerRowReset = false;
+        if ($db !== null) {
+            $entityRef = ReflectionCache::getInstance()->parseEntity(static::class);
+            $needsPerRowReset = $entityRef->getOnInitialize() !== null;
+            if (!$needsPerRowReset) {
+                foreach ($entityRef->allProperties() as $property) {
+                    if ($property->convertMode === Property::CONVERT_INTERFACE
+                        || $property->convertMode === Property::CONVERT_SPL_BEAN) {
+                        $needsPerRowReset = true;
+                        break;
+                    }
+                }
+            }
+            $db->selectConnection($queryConnection);
+        }
         try {
             foreach ($rows as $item) {
                 foreach ($hideFields as $field) {
@@ -661,8 +677,10 @@ abstract class AbstractEntity implements JsonSerializable
                     continue;
                 }
 
-                // 上一条记录的初始化钩子、属性转换器或嵌套 SplBean::initialize() 均可能切库，每条记录重置为查询连接。
-                $db->selectConnection($queryConnection);
+                // 仅当存在初始化钩子或自定义对象转换器时才可能切库，逐行重置为查询连接。
+                if ($needsPerRowReset) {
+                    $db->selectConnection($queryConnection);
+                }
                 $entity = self::hydrateEntity(static::class, $item);
                 $entity->inheritedOutput = $inheritedOutput;
                 $list[] = $entity;
@@ -679,6 +697,9 @@ abstract class AbstractEntity implements JsonSerializable
     {
         try {
             $cols = is_array($cols) ? $cols : [$cols];
+            if ($cols === []) {
+                throw new InvalidArgumentException('Aggregate requires at least one column');
+            }
             $multiFields = count($cols) > 1;
 
             // 复用驱动的字段引用和别名规则，支持限定列名及保留字字段。

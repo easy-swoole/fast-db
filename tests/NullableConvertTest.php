@@ -99,6 +99,33 @@ final class NullableConvertTest extends TestCase
         $this->assertInstanceOf(ConvertList::class, $entity->requiredTags);
         $this->assertSame([], $entity->requiredTags->toArray());
     }
+
+    public function testUntypedPropertyAllowsNullWithoutInvokingConverter(): void
+    {
+        $entity = new UntypedConvertEntity(['sex' => null, 'tags' => null]);
+        $this->assertNull($entity->sex);
+        $this->assertNull($entity->tags);
+        $entity->setData(['sex' => 1, 'tags' => '[1,2]']);
+        $this->assertSame(SexEnum::MALE, $entity->sex);
+        $this->assertSame([1, 2], $entity->tags->toArray());
+        $entity->setData(['sex' => null, 'tags' => null]);
+        $this->assertNull($entity->sex);
+        $this->assertNull($entity->tags);
+    }
+}
+
+class UntypedConvertEntity extends AbstractEntity
+{
+    #[Property(convertObject: SexEnum::class)]
+    public $sex;
+
+    #[Property(convertObject: ConvertList::class)]
+    public $tags;
+
+    public function tableName(): string
+    {
+        return 'untyped_convert_test';
+    }
 }
 
 class EnumDefaultEntity extends AbstractEntity

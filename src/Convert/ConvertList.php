@@ -8,12 +8,9 @@ use Countable;
 use EasySwoole\FastDb\Attributes\Property;
 use EasySwoole\FastDb\Internal\FieldCodec;
 use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
-use EasySwoole\Spl\SplBean;
 use InvalidArgumentException;
 use IteratorAggregate;
 use JsonSerializable;
-use ReflectionClass;
-use ReflectionEnum;
 use Traversable;
 
 /**
@@ -21,15 +18,12 @@ use Traversable;
  */
 class ConvertList implements ConvertBeanInterface, JsonSerializable, IteratorAggregate, Countable
 {
-    /** @var array<string, int> 缓存已校验的元素类转换模式（Property::CONVERT_*）。 */
-    private static array $itemTypeCache = [];
-
     protected array $list = [];
 
     public function __construct(array $list)
     {
         $class = static::itemClass();
-        $mode = $class !== null ? self::resolveItemClass($class) : Property::CONVERT_NONE;
+        $mode = $class !== null ? FieldCodec::resolveConvertMode($class) : Property::CONVERT_NONE;
         foreach ($list as $key => $item) {
             $this->list[$key] = $this->convertItem($item, $class, $mode);
         }
@@ -39,36 +33,6 @@ class ConvertList implements ConvertBeanInterface, JsonSerializable, IteratorAgg
     protected static function itemClass(): ?string
     {
         return null;
-    }
-
-    private static function resolveItemClass(string $class): int
-    {
-        if (!isset(self::$itemTypeCache[$class])) {
-            $ref = new ReflectionClass($class);
-            if ($ref->implementsInterface(ConvertBeanInterface::class)) {
-                if (!$ref->isEnum() && $ref->isAbstract()) {
-                    throw new InvalidArgumentException("ConvertList itemClass {$class} cannot be abstract");
-                }
-                self::$itemTypeCache[$class] = Property::CONVERT_INTERFACE;
-            } elseif ($ref->implementsInterface(BackedEnum::class)) {
-                $backingType = (new ReflectionEnum($class))->getBackingType()?->getName();
-                self::$itemTypeCache[$class] = $backingType === 'int'
-                    ? Property::CONVERT_BACKED_ENUM_INT
-                    : Property::CONVERT_BACKED_ENUM_STRING;
-            } elseif ($ref->isSubclassOf(SplBean::class)) {
-                if ($ref->isAbstract()) {
-                    throw new InvalidArgumentException("ConvertList itemClass {$class} cannot be abstract");
-                }
-                self::$itemTypeCache[$class] = Property::CONVERT_SPL_BEAN;
-            } else {
-                throw new InvalidArgumentException(
-                    'ConvertList itemClass must extend ' . SplBean::class
-                    . ', be a ' . BackedEnum::class
-                    . ', or implement ' . ConvertBeanInterface::class
-                );
-            }
-        }
-        return self::$itemTypeCache[$class];
     }
 
     /** 初始化和追加共用转换，已是目标类型实例时保留原实例。 */
@@ -172,10 +136,14 @@ class ConvertList implements ConvertBeanInterface, JsonSerializable, IteratorAgg
 
     public function remove(mixed $item, bool $strict = false): void
     {
+        $wasList = array_is_list($this->list);
         foreach ($this->list as $key => $val) {
             if ($strict ? $val === $item : $val == $item) {
                 unset($this->list[$key]);
             }
+        }
+        if ($wasList) {
+            $this->list = array_values($this->list);
         }
     }
 
@@ -183,7 +151,7 @@ class ConvertList implements ConvertBeanInterface, JsonSerializable, IteratorAgg
     {
         if ($item !== null) {
             $class = static::itemClass();
-            $mode = $class !== null ? self::resolveItemClass($class) : Property::CONVERT_NONE;
+            $mode = $class !== null ? FieldCodec::resolveConvertMode($class) : Property::CONVERT_NONE;
             $this->list[] = $this->convertItem($item, $class, $mode);
         }
     }

@@ -17,6 +17,8 @@ final class QueryDiagnostics
     private array $stacks = [];
     /** 记录每个满环中最旧事件的槽位；未满时从零开始顺序追加。 */
     private array $offsets = [];
+    // 每个协程只登记一次诊断清理，提前 clear() 后不重复挂 defer。
+    private array $cleanupRegistered = [];
 
     public function configure(bool $enabled, int $maxStackSize = 256): void
     {
@@ -85,6 +87,12 @@ final class QueryDiagnostics
     private function append(QueryStack $stack): void
     {
         $cid = Coroutine::getCid();
+        if ($cid >= 0 && !isset($this->cleanupRegistered[$cid])) {
+            $this->cleanupRegistered[$cid] = true;
+            Coroutine::defer(function () use ($cid): void {
+                unset($this->stacks[$cid], $this->offsets[$cid], $this->cleanupRegistered[$cid]);
+            });
+        }
         if (count($this->stacks[$cid] ?? []) < $this->maxStackSize) {
             $this->stacks[$cid][] = $stack;
             return;

@@ -4,6 +4,7 @@ namespace EasySwoole\FastDb\Beans;
 
 use EasySwoole\Mysqli\QueryBuilder\Pagination;
 
+/** 独立分页值对象，保留供公开 API 兼容使用。 */
 class Page
 {
     private ?int $page = 1;

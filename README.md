@@ -16,7 +16,7 @@ FastDb 是面向 Swoole 协程环境的 MySQL 数据访问库，组合连接池�
 | `Mysql\Connection` | 驱动调用、协议事务状态、连接健康及超时上下文；不保存门面执行状态 |
 | `Internal\QueryDiagnostics` | 按需保存全局查询回调和每协程有界事件栈；分别记录查询执行与连接获取 |
 | `AbstractInterface\AbstractEntity` | 实体映射、字段变更、主键约束、列表组装和分页总数 |
-| `Internal\FieldCodec` | 加载赋值转换、写入值转换；与序列化隐藏字段分别处理 |
+| `Internal\FieldCodec` | 缓存转换类模式，共用字段与列表元素的类型解析，处理加载赋值和写入值转换 |
 | `Internal\FieldSelection` | 保存字段白名单、隐藏字段和输出限制，不混入 SQL 构建状态 |
 | `Internal\RelationLoader` | 关联结果构造、唯一性检查及实体实例范围的关联缓存 |
 | `Internal\RelationPreloader` | 显式预加载时逐父读取声明和应用配置、分批查询，并回填实体缓存或附加数组结果 |
@@ -411,7 +411,7 @@ public int $status;
 public ?string $note;
 ```
 
-PHP 属性上非 null 的默认值会优先作为初始化值；nullable 属性没有默认值时初始化为 `null`。没有默认值的非 nullable 属性可能保持未初始化，读取前应先赋值或从数据库加载。
+PHP 属性上非 null 的默认值会优先作为初始化值。nullable 属性没有默认值时初始化为 `null`。未声明 PHP 类型的映射属性同样允许 null，赋入 null 时直接保留该值。没有默认值的非 nullable 属性可能保持未初始化，读取前应先赋值或从数据库加载。
 
 在映射属性上同时声明 `#[Property]` 和 `#[PrimaryKey]`。每个实体最多声明一个主键字段，属性必须为 public 且非 static。同一属性重复声明 `#[Property]` 会在解析实体时抛出异常。主键使用独立注解，`Property` 的两个参数分别为 `defaultValue` 和 `convertObject`。
 
@@ -436,6 +436,8 @@ $user->update();
 ```
 
 如果把主键和目标值全部作为构造参数，之后不修改任何值，`update()` 会认为没有变更而跳过 SQL。`setData(..., true)` 应用于接受已知数据库状态，不用于提交更改。
+
+实体没有 `OnInitialize` 钩子时，构造数据已提供的字段直接由 `setData()` 完成转换和基准建立。有钩子时先建立默认字段状态，再调用钩子，最后填入构造数据。
 
 ## 查询
 
@@ -656,7 +658,7 @@ $sum = (new User())->sum('order'); // 列名 order 会正确引用。
 $values = (new User())->sum(['users.score', 'users.order']);
 ```
 
-`sum()` / `avg()` / `max()` / `min()` 的签名为 `($cols, $group = null, $force = true)`。单列返回 `int|float|string`，多列返回数组。默认将聚合值转为 float。传入 `force: false` 可保留 mysqli 返回的整数、浮点数或字符串，例如 `sum('amount', force: false)` 可以得到未经浮点转换的 DECIMAL 数字字符串。没有聚合值时单列按 0 处理。
+`sum()` / `avg()` / `max()` / `min()` 的签名为 `($cols, $group = null, $force = true)`。列数组至少包含一项，空数组在执行 SQL 前抛出 `InvalidArgumentException`。单列返回 `int|float|string`，多列返回数组。默认将聚合值转为 float。传入 `force: false` 可保留 mysqli 返回的整数、浮点数或字符串，例如 `sum('amount', force: false)` 可以得到未经浮点转换的 DECIMAL 数字字符串。没有聚合值时单列按 0 处理。
 
 这些快捷聚合方法只取第一行。传入 `$group` 或先调用 `groupBy()` 不会返回所有分组；需要完整分组结果时用 `QueryBuilder` 查询。
 
@@ -756,9 +758,9 @@ if ($user !== null) {
 
 - 以对象的比较基准识别已变化字段。
 - 对 `ConvertBeanInterface` 属性调用 `toValue()`，对 `SplBean` 属性调用 `__toString()`。
-- 使用主键定位记录。查询回填的实体须保留原主键，额外 WHERE 条件会先整体分组，再与主键条件组合。
+- 主键仅用于 `WHERE` 定位记录。查询回填的实体须保留原主键，额外 WHERE 条件会先整体分组，再与主键条件组合。
 - 有实际变更且影响行数大于 0 时返回 `true`，影响行数为 0 时返回 `false`；没有待写入变更时返回 `true` 并跳过 SQL。
-- 成功后仅同步本次写入字段的比较基准，未被字段筛选选中的变更仍待保存；失败不接受新的基准。
+- 成功后同步定位主键及本次写入字段的比较基准，未被字段筛选选中的其他变更仍待保存；失败不接受新的基准。
 
 ```php
 $user->name = 'Bob';
@@ -1014,11 +1016,20 @@ $user->update(); // nullable 属性可清空到 SQL NULL。
 
 本节示例需要把快速开始模型的 `tags` 声明替换为转换属性。实体 `toArray()` 对转换对象使用 `toValue()`，因此这里输出的 `tags` 是 JSON 字符串，不是嵌套数组。
 
-`ConvertList::toObject()` 接收 PHP 数组或解码结果为数组的 JSON 字符串；直接传入 PHP `null` 保留默认空列表约定。非法 JSON 抛出 `JsonException`，其他输入类型或 JSON 标量抛出 `InvalidArgumentException`。普通列表与类型化列表的 JSON 编码均使用 `JSON_THROW_ON_ERROR`；非法 UTF-8、NAN、INF 等编码错误会抛出 `JsonException`，不会转换为空字符串或自动替换业务数据。`append(null)` 不追加。`first()` 返回第一个实际存在的元素，空列表返回 null，不要求数组键从 0 开始。`remove()` 会保留原数组键，删除后 JSON 编码可能呈现对象形式；需要列表 JSON 时可先使用 `array_values()` 整理数据并重新赋值。
+`ConvertList::toObject()` 接收 PHP 数组或解码结果为数组的 JSON 字符串；直接传入 PHP `null` 保留默认空列表约定。非法 JSON 抛出 `JsonException`，其他输入类型或 JSON 标量抛出 `InvalidArgumentException`。普通列表与类型化列表的 JSON 编码均使用 `JSON_THROW_ON_ERROR`；非法 UTF-8、NAN、INF 等编码错误会抛出 `JsonException`，不会转换为空字符串或自动替换业务数据。`append(null)` 不追加。`first()` 返回第一个实际存在的元素，空列表返回 null，不要求数组键从 0 开始。
+
+`remove()` 删除所有匹配元素。删除前是从 0 开始的连续列表时，删除后重新编号，JSON 保持数组形式。原数据含字符串键或稀疏整数键时，保留剩余元素的键，普通列表的 JSON 可以呈现对象形式。
+
+```php
+$tags = new ConvertList(['a', 'b', 'c']);
+$tags->remove('a', true);
+$tags->toArray(); // ['b', 'c']。
+$tags->toValue(); // '["b","c"]'。
+```
 
 #### Bean / 值对象列表
 
-通过子类的 `itemClass()` 指定元素类型，支持 `SplBean` 子类与 `ConvertBeanInterface` 实现类（如 `ConvertDateTime`、自定义值对象）：
+通过子类的 `itemClass()` 指定元素类型，支持 `SplBean` 子类、原生 `BackedEnum` 与 `ConvertBeanInterface` 实现类（如 `ConvertDateTime`、自定义值对象）：
 
 ```php
 use EasySwoole\FastDb\Convert\ConvertList;
@@ -1275,7 +1286,7 @@ enum UserState: int implements ConvertBeanInterface
 public UserState $status;
 ```
 
-非 nullable 转换属性在初始化时也调用转换器，转换器需要能处理默认值或 null。传入已经是目标类型的对象时，`setData()` 直接接受该对象。
+非 nullable 原生 `BackedEnum` 没有默认值时保持未初始化，由构造数据或后续 `setData()` 完成赋值。其他非 nullable 转换属性在需要建立默认对象时调用转换器，转换器须能处理声明的默认值或 null。传入已经是目标类型的对象时，`setData()` 直接接受该对象。
 
 ## 实体生命周期钩子
 
@@ -1415,6 +1426,8 @@ foreach ($rows as $row) {
 附加键使用关系方法的声明名；如果父数组已经有同名键，会明确报错，不覆盖原字段。数组模式下父行和关联行保持数据库表示，例如 JSON 字段仍是 JSON 字符串，不会把转换对象放进返回数组。
 
 无论返回实体还是数组，父关联键 `selfProperty` 都必须以原列名被 SELECT 选中。多个关系共享父键时，预加载对每行只检查一次该列。实体模式要求父键保留到回填阶段，隐藏配置会在逐行检查前统一校验。数组模式可以隐藏父键，关联匹配使用原始行。配置方法读取的其他 `$this` 字段也应由父查询选中。目标关系的 `fields()` 不必选中 `targetProperty`：内部匹配辅助列会被移除，不进入关联输出。当前实体的关联字段可以使用 `convertObject` 值对象或枚举；按需加载与预加载均使用其 `toValue()` 数据库值生成关联条件和匹配缓存。预加载要求转换后的关联值为整数、字符串或 null。
+
+按需加载与预加载都由数据库判断关联键是否匹配，沿用数据库的类型转换、排序规则及 NULL 比较。预加载为每个父键生成内部索引，由数据库匹配后按该索引回填关联结果，整数父键同样遵循这套流程。
 
 数组结果启用预加载时，会为每一条父行临时构造父模型，以便实例配置方法读取 `$this` 字段。实体模式的父模型和数组模式的临时父模型，都在父查询实际使用的连接下初始化、赋值并转换字段。预加载完成后恢复父查询回调选中的连接。未启用预加载的数组查询仍不会逐行构造实体。
 
@@ -2062,7 +2075,7 @@ $db->configureQueryStack(false, maxStackSize: 2); // 停止追加，保持相同
 
 `configureQueryStack(bool $enabled, int $maxStackSize = 256): static` 的容量必须是正整数，配置属于该 FastDb 实例；每个协程分别保留最近 N 条事件，包含 `query` 和 `connectionAcquire`，达到容量时淘汰最旧项。返回数组始终按保留记录的先后顺序排列；正索引 0 表示当前保留的最旧项，-1 表示最新项，越界返回 null。首次查询若需要借连接会产生两条事件，复用连接的后续查询只有 `query` 事件。
 
-每次启停调用都会应用 `maxStackSize`，缩小容量会立即裁剪该实例所有已有协程栈，包括关闭时。关闭只停止追加，不主动清空，但 `configureQueryStack(false)` 也会应用默认容量 256：此前容量大于 256 时，已有记录会缩到最近 256 条。需要保留更大容量下的现有记录，可显式传原容量，例如 `configureQueryStack(false, maxStackSize: 1024)`。协程退出或回收上下文时清理其记录。
+每次启停调用都会应用 `maxStackSize`，缩小容量会立即裁剪该实例所有已有协程栈，包括关闭时。关闭只停止追加，不主动清空，但 `configureQueryStack(false)` 也会应用默认容量 256：此前容量大于 256 时，已有记录会缩到最近 256 条。需要保留更大容量下的现有记录，可显式传原容量，例如 `configureQueryStack(false, maxStackSize: 1024)`。协程退出或回收上下文时清理其记录。通过显式传入的独立 `Connection` 执行事务所产生的查询栈，也会随该协程退出清理。
 
 每项 `QueryStack` 的公共字段均为只读。
 

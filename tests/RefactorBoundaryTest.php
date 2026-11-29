@@ -57,4 +57,52 @@ final class RefactorBoundaryTest extends TestCase
         } finally { $instance->setValue(null, $original); }
     }
 
+    public function testAggregateRejectsEmptyColumns(): void
+    {
+        $user = new User();
+        $this->expectException(\InvalidArgumentException::class);
+        $user->sum([]);
+    }
+
+    public function testWithConnectionDoesNotLeaveDefaultEntryWhenPreviouslyUnset(): void
+    {
+        $db = new FastDb();
+        $config = new \EasySwoole\FastDb\Config();
+        $db->addDb($config, 'secondary');
+        $selectProp = new ReflectionProperty(FastDb::class, 'selectConnection');
+        $cid = \Swoole\Coroutine::getCid();
+        $this->assertArrayNotHasKey($cid, $selectProp->getValue($db));
+        $db->withConnection('secondary', function (FastDb $inner): void {
+            $this->assertSame('secondary', $inner->selectConnection());
+        });
+        $this->assertArrayNotHasKey($cid, $selectProp->getValue($db));
+        $this->assertSame('default', $db->selectConnection());
+    }
+
+    public function testExternalConnectionTransactionDiagnosticsCleanUpOnCoroutineExit(): void
+    {
+        $db = new FastDb();
+        $db->configureQueryStack(true);
+        $client = $this->createStub(\EasySwoole\FastDb\Mysql\Connection::class);
+        $client->connectionName = 'external';
+        $client->method('isInTransaction')->willReturn(false);
+        $client->method('rawQuery')->willReturn(true);
+        $client->method('getLastAffectRows')->willReturn(0);
+        $client->method('getLastInsertId')->willReturn(0);
+
+        $recordedCid = null;
+        $stackCountInside = 0;
+        $childCid = \Swoole\Coroutine::create(static function () use ($db, $client, &$recordedCid, &$stackCountInside): void {
+            $recordedCid = \Swoole\Coroutine::getCid();
+            $db->begin($client);
+            $stackCountInside = count($db->getQueryStack() ?? []);
+        });
+        \Swoole\Coroutine::join([$childCid]);
+
+        $this->assertSame(1, $stackCountInside);
+        $this->assertNotNull($recordedCid);
+        $diagnostics = (new ReflectionProperty(FastDb::class, 'diagnostics'))->getValue($db);
+        $this->assertNull($diagnostics->stack($recordedCid));
+    }
+
 }

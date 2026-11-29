@@ -121,4 +121,29 @@ final class UpdateBaselineTest extends TestCase
         $this->assertSame([], $user->getChanges());
         $this->assertSame($this->queries[0], $this->queries[1]);
     }
+
+    public function testDirectlyAssignedPrimaryKeyIsExcludedFromUpdateSetClause(): void
+    {
+        $this->mockUpdates(1, [1]);
+        $user = new User();
+        $user->id = 10;
+        $user->name = 'B';
+        $this->assertTrue($user->update());
+        $this->assertStringNotContainsString('`id` = 10,', $this->queries[0]);
+        $this->assertStringContainsString("SET `name` = 'B'", $this->queries[0]);
+        $this->assertStringContainsString('WHERE  `id` = 10', $this->queries[0]);
+        $this->assertFalse($user->hasChange('id'));
+
+        $user->id = 11;
+        $this->expectException(\EasySwoole\FastDb\Exception\RuntimeError::class);
+        $user->update();
+    }
+
+    public function testDirectlyAssignedPrimaryKeyWithoutOtherChangesSkipsSql(): void
+    {
+        $this->mockUpdates(0);
+        $user = new User();
+        $user->id = 10;
+        $this->assertTrue($user->update());
+    }
 }

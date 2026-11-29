@@ -3,12 +3,7 @@
 namespace EasySwoole\FastDb\Attributes;
 
 use Attribute;
-use BackedEnum;
-use EasySwoole\FastDb\Exception\RuntimeError;
-use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
-use EasySwoole\Spl\SplBean;
-use ReflectionClass;
-use ReflectionEnum;
+use EasySwoole\FastDb\Internal\FieldCodec;
 use UnitEnum;
 
 #[Attribute(Attribute::TARGET_PROPERTY)]
@@ -30,32 +25,9 @@ class Property
         public readonly ?string $convertObject = null,
     ){
         $this->defaultValue = $defaultValue;
-        $convertMode = self::CONVERT_NONE;
-        if($this->convertObject){
-            $ref = new ReflectionClass($this->convertObject);
-            if ($ref->implementsInterface(ConvertBeanInterface::class)) {
-                if (!$ref->isEnum() && $ref->isAbstract()) {
-                    throw new RuntimeError("{$this->convertObject} cannot be abstract");
-                }
-                $convertMode = self::CONVERT_INTERFACE;
-            } elseif ($ref->implementsInterface(BackedEnum::class)) {
-                $backingType = (new ReflectionEnum($this->convertObject))->getBackingType()?->getName();
-                $convertMode = $backingType === 'int'
-                    ? self::CONVERT_BACKED_ENUM_INT
-                    : self::CONVERT_BACKED_ENUM_STRING;
-            } elseif ($ref->isSubclassOf(SplBean::class)) {
-                if ($ref->isAbstract()) {
-                    throw new RuntimeError("{$this->convertObject} cannot be abstract");
-                }
-                $convertMode = self::CONVERT_SPL_BEAN;
-            } else {
-                $msg = "{$this->convertObject} must extend " . SplBean::class
-                    . ', be a ' . BackedEnum::class
-                    . ', or implement ' . ConvertBeanInterface::class;
-                throw new RuntimeError($msg);
-            }
-        }
-        $this->convertMode = $convertMode;
+        $this->convertMode = $this->convertObject
+            ? FieldCodec::resolveConvertMode($this->convertObject, true)
+            : self::CONVERT_NONE;
     }
 
     /** @internal 反射只在缓存前补齐一次字段信息。 */

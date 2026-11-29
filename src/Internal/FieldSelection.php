@@ -2,6 +2,8 @@
 
 namespace EasySwoole\FastDb\Internal;
 
+use EasySwoole\Mysqli\QueryBuilder;
+
 /** 字段选择规则：写入应用白名单，输出另外应用隐藏字段。 */
 final class FieldSelection
 {
@@ -15,5 +17,15 @@ final class FieldSelection
         if ($fields !== null) { $properties = array_intersect_key($properties, array_flip($fields)); }
         if ($hideFields !== []) { $properties = array_diff_key($properties, array_flip($hideFields)); }
         return $properties;
+    }
+
+    /** 在转换前按底层构建器的写入白名单筛选字段。 */
+    public static function filterWriteFields(array $values, QueryBuilder $builder): array
+    {
+        $fields = $builder->getField();
+        if ($fields === null) {
+            return $values;
+        }
+        return array_filter($values, static fn ($field) => in_array($field, $fields, true), ARRAY_FILTER_USE_KEY);
     }
 }

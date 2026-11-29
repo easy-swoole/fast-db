@@ -5,13 +5,57 @@ namespace EasySwoole\FastDb\Internal;
 use BackedEnum;
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
 use EasySwoole\FastDb\Attributes\Property;
+use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\Spl\AbstractInterface\ConvertBeanInterface;
 use EasySwoole\Spl\SplBean;
 use InvalidArgumentException;
+use ReflectionClass;
+use ReflectionEnum;
 
 /** 集中字段转换；数据库值生成不应用隐藏字段等输出筛选规则。 */
 final class FieldCodec
 {
+    /** @var array<string, int> 缓存已校验的转换类模式（Property::CONVERT_*）。 */
+    private static array $convertModeCache = [];
+
+    /** 解析并缓存字段或列表元素类的转换模式；支持 ConvertBeanInterface、BackedEnum 和 SplBean。 */
+    public static function resolveConvertMode(string $class, bool $throwRuntimeError = false): int
+    {
+        if (isset(self::$convertModeCache[$class])) {
+            return self::$convertModeCache[$class];
+        }
+        $ref = new ReflectionClass($class);
+        if ($ref->implementsInterface(ConvertBeanInterface::class)) {
+            if (!$ref->isEnum() && $ref->isAbstract()) {
+                self::throwInvalidConvertClass("{$class} cannot be abstract", $throwRuntimeError);
+            }
+            return self::$convertModeCache[$class] = Property::CONVERT_INTERFACE;
+        }
+        if ($ref->implementsInterface(BackedEnum::class)) {
+            $backingType = (new ReflectionEnum($class))->getBackingType()?->getName();
+            return self::$convertModeCache[$class] = $backingType === 'int'
+                ? Property::CONVERT_BACKED_ENUM_INT
+                : Property::CONVERT_BACKED_ENUM_STRING;
+        }
+        if ($ref->isSubclassOf(SplBean::class)) {
+            if ($ref->isAbstract()) {
+                self::throwInvalidConvertClass("{$class} cannot be abstract", $throwRuntimeError);
+            }
+            return self::$convertModeCache[$class] = Property::CONVERT_SPL_BEAN;
+        }
+        self::throwInvalidConvertClass(
+            "{$class} must extend " . SplBean::class
+            . ', be a ' . BackedEnum::class
+            . ', or implement ' . ConvertBeanInterface::class,
+            $throwRuntimeError
+        );
+    }
+
+    private static function throwInvalidConvertClass(string $message, bool $throwRuntimeError): never
+    {
+        throw $throwRuntimeError ? new RuntimeError($message) : new InvalidArgumentException($message);
+    }
+
     public static function assign(Property $property, mixed $value): mixed
     {
         return $property->convertObject ? self::convertObject($property, $value) : $value;

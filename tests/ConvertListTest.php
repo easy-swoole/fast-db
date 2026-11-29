@@ -124,6 +124,14 @@ final class ConvertListTest extends TestCase
         $this->assertNull($list->first());
     }
 
+    public function testRemoveOnSequentialListPreservesJsonArraySemantics(): void
+    {
+        $list = new ConvertList(['a', 'b', 'c']);
+        $list->remove('a', true);
+        $this->assertSame(['b', 'c'], $list->toArray());
+        $this->assertSame('["b","c"]', $list->toValue());
+    }
+
     public static function encodingFailures(): array
     {
         return [['invalid utf8', "\xFF"], ['NaN', NAN], ['infinity', INF]];

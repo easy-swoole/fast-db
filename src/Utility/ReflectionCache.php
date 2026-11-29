@@ -62,7 +62,7 @@ class ReflectionCache
             $property = $attributes[0]->newInstance();
             $property->__setMapping(
                 $propertyRef->name,
-                $propertyRef->getType()?->allowsNull() ?? false,
+                $propertyRef->getType()?->allowsNull() ?? true,
                 $propertyRef->getDefaultValue()
             );
             $properties[$property->name] = $property;

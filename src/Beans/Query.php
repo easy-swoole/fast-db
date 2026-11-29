@@ -112,17 +112,7 @@ class Query
             return FieldSelection::filterProperties($properties, $fields, $hideFields);
         }
         $properties = FieldSelection::filterProperties($properties, $fields);
-        return self::filterWriteFields($properties, $builder ?? $this->builder());
-    }
-
-    /** @internal 在转换前按底层构建器的写入白名单筛选字段。 */
-    public static function filterWriteFields(array $values, QueryBuilder $builder): array
-    {
-        $fields = $builder->getField();
-        if ($fields === null) {
-            return $values;
-        }
-        return array_filter($values, static fn ($field) => in_array($field, $fields, true), ARRAY_FILTER_USE_KEY);
+        return FieldSelection::filterWriteFields($properties, $builder ?? $this->builder());
     }
 
     /** 声明本次查询需要批量加载的关系方法；空数组清除声明。 */

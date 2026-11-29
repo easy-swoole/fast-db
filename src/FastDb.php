@@ -118,10 +118,18 @@ class FastDb
         if (!isset($this->configs[$name])) {
             throw new RuntimeError('connection ' . $name . ' not register yet');
         }
-        $previous = $this->selectConnection();
+        $cid = Coroutine::getCid();
+        $hadPrevious = array_key_exists($cid, $this->selectConnection);
+        $previous = $this->selectConnection[$cid] ?? null;
         $this->selectConnection($name);
         try { return $callback($this); }
-        finally { $this->selectConnection($previous); }
+        finally {
+            if ($hadPrevious) {
+                $this->selectConnection[$cid] = $previous;
+            } else {
+                unset($this->selectConnection[$cid]);
+            }
+        }
     }
 
     public function currentConnection(): ?Connection
