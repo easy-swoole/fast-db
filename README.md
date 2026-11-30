@@ -1717,6 +1717,16 @@ Connection 直接读取底层协议，不维护额外的本地事务标记，也
 
 事务操作成功后，底层协议已读取服务端回复，再执行日志回调；回调中的事务 getter 读取当时的协议状态。日志回调异常仍向调用方传播；尤其是 `commit()` 的日志回调抛异常时，数据库已经提交，调用方不能据此认定提交失败或直接重试。
 
+### 协程取消与连接回收
+
+`Swoole\Coroutine::cancel($cid)` 默认取消协程当前的等待操作，**不保证终止后续业务执行**。例如 `Coroutine::sleep()` 被取消后会返回 `false`，之后的 PHP 代码仍会继续运行。需要停止业务时，由调用方检查返回值或 `Coroutine::isCanceled()` 并明确退出；`transaction()` 回调正常返回（包括 `false`）仍会提交本层开启的事务，需要回滚时应抛出异常。
+
+Swoole 6.1 起可使用 `Coroutine::cancel($cid, true)`，在目标协程中抛出 `Swoole\Coroutine\CanceledException`。目标协程应在业务边界捕获并处理该异常；异常后的继续、退出及业务补偿由调用方决定。
+
+两种取消方式若中断 MySQL 收发，mysqli 会使会话失效并关闭传输，原异常继续向上传播。FastDb 在 `invoke()` 结束或协程退出时归还其负责的连接；失效连接会在后续借用时被淘汰并替换，不会自动重放 SQL。活动事务因断连而丢失，回收策略中的 `Commit` 也不会把已失效的会话重新连接后提交。
+
+如果取消发生在查询完成后的业务等待中，数据库连接仍然健康，可以正常归还复用；未结束事务按 `transactionRecycleAction` 处理，默认回滚，`None` 会保留事务。`transaction()` 自己开启的事务则按其回调返回或抛异常的约定结束。取消客户端等待不能证明服务端写入没有完成，尤其是自动提交写入或 COMMIT，重试前应先核实业务结果。
+
 ### 回调事务 transaction
 
 `transaction(callable $callback, TransactionStartFlags $flags = TransactionStartFlags::None, ?float $timeout = null): mixed` 在入口选中的实际连接上管理回调事务。回调接收当前 `FastDb` 实例，也可使用无参数闭包；正常完成时返回回调的原始返回值，包括 false、null 或对象。

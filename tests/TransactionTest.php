@@ -33,6 +33,7 @@ use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
+use Swoole\Coroutine\CanceledException;
 use Swoole\Coroutine\Channel;
 use Swoole\Coroutine\Socket;
 use Throwable;
@@ -1108,6 +1109,215 @@ final class TransactionTest extends TestCase
         $this->assertFalse($this->db->isInTransaction());
         $this->assertSame(0, $this->value());
     }
+
+    public static function cancelledQueries(): iterable
+    {
+        foreach ([false, true] as $throwException) {
+            $cancellation = $throwException ? 'exception' : 'default';
+            foreach ([false, true] as $prepared) {
+                $protocol = $prepared ? 'prepared' : 'raw';
+                yield "$cancellation/$protocol/query" => [$throwException, $prepared, 'query', TransactionRecycleAction::Rollback];
+                foreach (TransactionRecycleAction::cases() as $action) {
+                    yield "$cancellation/$protocol/manual/$action->value" => [$throwException, $prepared, 'manual', $action];
+                }
+            }
+            foreach (['transaction', 'invoke'] as $entry) {
+                yield "$cancellation/raw/$entry" => [$throwException, false, $entry, TransactionRecycleAction::Rollback];
+            }
+        }
+    }
+
+    #[DataProvider('cancelledQueries')]
+    public function testCancelledQueryDiscardsTheSessionAndKeepsLaterResponsesAligned(
+        bool $throwException, bool $prepared, string $entry, TransactionRecycleAction $action
+    ): void {
+        if ($throwException && !class_exists(CanceledException::class)) {
+            $this->markTestSkipped('Exception-mode cancellation requires Swoole 6.1 or newer');
+        }
+        $config = new Config(array_replace(MYSQL_CONFIG, ['minObjectNum' => 0, 'maxObjectNum' => 1, 'intervalCheckTime' => 0]));
+        $config->setTransactionRecycleAction($action);
+        $this->db->addDb($config)->configureQueryStack(true);
+        $ready = new Channel(1);
+        $finished = new Channel(1);
+        $client = $queryError = $caughtError = null;
+        $connectedAfterError = $lostAfterError = $busyAfterError = null;
+        $inTransaction = $entry === 'manual' || $entry === 'transaction';
+        $cid = Coroutine::create(function () use ($ready, $finished, $entry, $prepared, $inTransaction,
+            &$client, &$queryError, &$caughtError, &$connectedAfterError, &$lostAfterError, &$busyAfterError): void {
+            // 最先登记、最后通知，主协程收到通知时 FastDb 的退出清理已执行。
+            Coroutine::defer(static fn () => $finished->push(true));
+            $query = function () use ($ready, $entry, $prepared, $inTransaction, &$client,
+                &$queryError, &$connectedAfterError, &$lostAfterError, &$busyAfterError): void {
+                $serverId = $this->db->rawQuery('SELECT CONNECTION_ID() AS id')->getResultOne()['id'];
+                $client = $this->db->currentConnection();
+                if ($inTransaction) {
+                    if ($entry === 'manual') { $this->db->begin(); }
+                    $this->write(7);
+                }
+                $ready->push((int) $serverId);
+                try {
+                    if ($prepared) {
+                        $this->db->query((new QueryBuilder())->raw('SELECT SLEEP(?) AS old_response', [2]));
+                    } elseif ($entry === 'invoke') {
+                        $client->rawQuery('SELECT SLEEP(2) AS old_response');
+                    } else {
+                        $this->db->rawQuery('SELECT SLEEP(2) AS old_response');
+                    }
+                } catch (Throwable $error) {
+                    // 在 invoke()/协程退出归还之前，确认是驱动主动使会话失效。
+                    $queryError = $error;
+                    $connectedAfterError = $client->mysqlClient()->isConnected();
+                    $lostAfterError = $client->mysqlClient()->isTransactionLost();
+                    $busyAfterError = $client->mysqlClient()->isBusy();
+                    throw $error;
+                }
+            };
+            try {
+                if ($entry === 'transaction') { $this->db->transaction($query); }
+                elseif ($entry === 'invoke') { $this->db->invoke($query); }
+                else { $query(); }
+            } catch (Throwable $error) { $caughtError = $error; }
+        });
+
+        try {
+            $serverId = $ready->pop(5);
+            $this->assertIsInt($serverId);
+            // 等服务端确认正在执行目标 SQL，避免取消到握手或 Channel::push()。
+            $executing = false;
+            $deadline = microtime(true) + 3;
+            do {
+                foreach ($this->observer->query('SHOW FULL PROCESSLIST') as $process) {
+                    if ((int) $process['Id'] === $serverId && str_contains($process['Info'] ?? '', 'SLEEP(')) {
+                        $executing = true;
+                        break;
+                    }
+                }
+                if (!$executing) { Coroutine::sleep(0.01); }
+            } while (!$executing && microtime(true) < $deadline);
+            $this->assertTrue($executing, 'The target SQL must be running before cancellation');
+            $this->assertTrue(Coroutine::cancel($cid, $throwException));
+            $this->assertTrue($finished->pop(5));
+
+            $this->assertInstanceOf($throwException ? CanceledException::class : Exception::class, $caughtError);
+            $this->assertSame($queryError, $caughtError);
+            $this->assertFalse($connectedAfterError);
+            $this->assertSame($inTransaction, $lostAfterError);
+            $this->assertFalse($busyAfterError);
+            $this->assertNull($client->mysqlClient());
+            foreach (['currentConnection', 'selectConnection', 'contextCleanupRegistered'] as $property) {
+                $contexts = (new ReflectionProperty(FastDb::class, $property))->getValue($this->db);
+                $this->assertArrayNotHasKey($cid, $contexts);
+            }
+            $diagnostics = (new ReflectionProperty(FastDb::class, 'diagnostics'))->getValue($this->db);
+            $this->assertNull($diagnostics->stack($cid));
+
+            // 池容量为一；能再次借用且换了实际会话，证明坏连接已归还并淘汰。
+            $this->assertNotSame($serverId, $this->assertCancellationFollowUpQueries());
+            $this->assertNotSame($client, $this->db->currentConnection());
+            $this->assertFalse($this->db->isInTransaction());
+            if ($inTransaction) {
+                // 等旧会话释放行锁后读取，确认写入确实回滚，而非仅对观察者不可见。
+                $row = $this->db->rawQuery("SELECT value FROM `{$this->table}` WHERE id=1 FOR UPDATE")->getResultOne();
+                $this->assertSame(0, (int) $row['value']);
+            }
+            $this->assertSame(0, $this->value());
+        } finally {
+            if (Coroutine::exists($cid)) {
+                Coroutine::cancel($cid, $throwException);
+                $finished->pop(5);
+            }
+        }
+    }
+
+    public static function cancelledBusinessWaits(): iterable
+    {
+        foreach ([false, true] as $throwException) {
+            $cancellation = $throwException ? 'exception' : 'default';
+            yield "$cancellation/no transaction" => [$throwException, null];
+            foreach (TransactionRecycleAction::cases() as $action) {
+                yield "$cancellation/$action->value" => [$throwException, $action];
+            }
+        }
+    }
+
+    #[DataProvider('cancelledBusinessWaits')]
+    public function testCancellationDuringBusinessWaitKeepsTheHealthySessionAndAppliesRecycleAction(
+        bool $throwException, ?TransactionRecycleAction $action
+    ): void {
+        if ($throwException && !class_exists(CanceledException::class)) {
+            $this->markTestSkipped('Exception-mode cancellation requires Swoole 6.1 or newer');
+        }
+        $config = new Config(array_replace(MYSQL_CONFIG, ['minObjectNum' => 0, 'maxObjectNum' => 1, 'intervalCheckTime' => 0]));
+        if ($action !== null) { $config->setTransactionRecycleAction($action); }
+        $this->db->addDb($config);
+        $ready = new Channel(1);
+        $finished = new Channel(1);
+        $client = $caughtError = $sleepResult = null;
+        $continued = false;
+        $cid = Coroutine::create(function () use ($ready, $finished, $action, &$client, &$caughtError, &$sleepResult, &$continued): void {
+            Coroutine::defer(static fn () => $finished->push(true));
+            try {
+                $serverId = $this->db->rawQuery('SELECT CONNECTION_ID() AS id')->getResultOne()['id'];
+                $client = $this->db->currentConnection();
+                if ($action !== null) { $this->db->begin(); $this->write(7); }
+                $ready->push((int) $serverId);
+                $sleepResult = Coroutine::sleep(2);
+                $continued = true;
+            } catch (Throwable $error) { $caughtError = $error; }
+        });
+        try {
+            $serverId = $ready->pop(5);
+            $this->assertIsInt($serverId);
+            // 让子协程离开 ready->push() 并进入业务等待，再取消该等待。
+            Coroutine::sleep(0.01);
+            $this->assertTrue(Coroutine::cancel($cid, $throwException));
+            $this->assertTrue($finished->pop(5));
+            $this->assertSame(!$throwException, $continued);
+            if ($throwException) { $this->assertInstanceOf(CanceledException::class, $caughtError); }
+            else { $this->assertNull($caughtError); $this->assertFalse($sleepResult); }
+            $this->assertTrue($client->mysqlClient()->isConnected());
+            $this->assertFalse($client->mysqlClient()->isTransactionLost());
+            $contexts = (new ReflectionProperty(FastDb::class, 'currentConnection'))->getValue($this->db);
+            $this->assertArrayNotHasKey($cid, $contexts);
+            $this->assertSame($action === TransactionRecycleAction::Commit ? 7 : 0, $this->value());
+
+            $this->assertSame($serverId, $this->assertCancellationFollowUpQueries());
+            $this->assertSame($client, $this->db->currentConnection());
+            $this->assertSame($action === TransactionRecycleAction::None, $this->db->isInTransaction());
+            if ($action === TransactionRecycleAction::None) {
+                $row = $this->db->rawQuery("SELECT value FROM `{$this->table}` WHERE id=1")->getResultOne();
+                $this->assertSame(7, (int) $row['value']);
+                $this->assertTrue($this->db->rollback());
+                $this->assertSame(0, $this->value());
+            }
+        } finally {
+            if (Coroutine::exists($cid)) {
+                Coroutine::cancel($cid, $throwException);
+                $finished->pop(5);
+            }
+        }
+    }
+
+    /** 使用不同绑定值连续交替两种协议，避免只检查“没有抛异常”而漏掉响应串位。 */
+    private function assertCancellationFollowUpQueries(): int
+    {
+        $serverId = null;
+        for ($marker = 900; $marker < 903; $marker++) {
+            $raw = $this->db->rawQuery("SELECT $marker AS marker, CONNECTION_ID() AS id")->getResultOne();
+            $this->assertIsArray($raw);
+            $this->assertSame(['marker', 'id'], array_keys($raw));
+            $this->assertSame($marker, (int) $raw['marker']);
+            $serverId ??= (int) $raw['id'];
+            $this->assertSame($serverId, (int) $raw['id']);
+            $prepared = $this->db->query((new QueryBuilder())->raw('SELECT ? AS marker, CONNECTION_ID() AS id', [$marker + 100]))->getResultOne();
+            $this->assertIsArray($prepared);
+            $this->assertSame(['marker', 'id'], array_keys($prepared));
+            $this->assertSame($marker + 100, (int) $prepared['marker']);
+            $this->assertSame($serverId, (int) $prepared['id']);
+        }
+        return $serverId;
+    }
+
     public function testRealQueryTimeoutRequiresRecyclingBeforeAnotherBorrow(): void
     {
         foreach (['raw', 'prepared'] as $mode) {

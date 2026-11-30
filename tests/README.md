@@ -37,6 +37,14 @@ php tests/run.php --filter TransactionTest --display-all-issues
 
 These tests cover commit/rollback visibility, CHAIN/RELEASE, row-lock client timeout, server lock-wait error 1205, deadlock 1213, pool acquisition timeout and recovery, raw/prepared query timeout, and lost-transaction recycling. A local TCP proxy forwards transactions to the configured real server, then delays their responses to verify begin/commit/rollback deadlines and the case where the server commits before the client times out.
 
+协程取消回归同样位于 `TransactionTest`，可单独执行：
+
+```sh
+php tests/run.php --testsuite integration --filter 'testCancelledQuery|testCancellationDuringBusinessWait' --display-all-issues
+```
+
+用例覆盖默认 `cancel($cid)` 和 Swoole 6.1 起提供的 `cancel($cid, true)`：通过服务端进程列表确认文本/预处理 SQL 已开始执行，再取消等待；验证会话失效、事务回滚、协程上下文清理、容量为一的池可继续借用，以及后续交替执行两种协议时结果没有串位。另验证业务等待被取消后健康会话仍可复用，未结束事务按 Commit/Rollback/None 回收策略处理，默认取消后 `sleep()` 返回 false 且业务继续执行。异常式取消用例在 Swoole 6.1 以下跳过，当前 CI 的 Swoole 6.2 会执行全部取消用例。
+
 Bounded concurrency benchmark (uses the same environment variables):
 
 ```sh
