@@ -2003,20 +2003,26 @@ Connection 的 `getLastAffectRows()` / `getLastInsertId()` 始终表示最后一
 
 ```php
 use EasySwoole\FastDb\Exception\TimeoutException;
+use EasySwoole\FastDb\FastDb;
+use EasySwoole\Mysqli\QueryBuilder;
 
+$db = FastDb::getInstance();
 $query = new QueryBuilder();
-$query->raw('SELECT SLEEP(?)', [1]);
+$query->raw('SELECT SLEEP(?)', [4]);
 try {
-    $db->query($query, timeout: 0.05);
+    $db->query($query, timeout: 3);
 } catch (TimeoutException $error) {
     $sql = $error->getLastPrepareQuery(); // SELECT SLEEP(?)
-    $params = $error->getLastBindParams(); // [1]
+    $params = $error->getLastBindParams(); // [4]
+    $debugSql = $error->getLastQuery(); // SELECT SLEEP(4)，供日志查看。
     $message = $error->getMessage(); // 原始超时消息。
     $cause = $error->getPrevious();
     // 将 message、sql、params 按需交给日志系统。
     throw $error;
 }
 ```
+
+SQL 预计需要 4 秒、单次执行超时设为 3 秒时，会在约 3 秒抛出超时异常，仍可读取上述 SQL 快照。慢日志阈值与执行超时独立：若只记录耗时达到 5 秒的查询，这次约 3 秒的超时就会被过滤。因此日志应同时判断执行异常，示例见下文「记录慢查询日志」。异常 SQL 的获取不依赖是否开启查询栈。
 
 原始查询及事务超时可直接使用 `getRawSql()` 定位，例如 `COMMIT AND NO CHAIN NO RELEASE`。预处理查询使用 `getLastPrepareQuery()` 和 `getLastBindParams()` 获取 SQL 模板及参数。
 
@@ -2127,7 +2133,7 @@ try {
 
 ## 记录慢查询日志
 
-通过 `QueryResult::getDuration()` 获取耗时，单位为秒。下面以 **200 毫秒**为慢查询阈值，使用同一个日志方法记录 SQL、绑定参数、执行耗时和异常信息；可将 `error_log()` 替换为项目中的日志组件。
+通过 `QueryResult::getDuration()` 获取耗时，单位为秒。下面的 `onQuery` 日志方法在**执行异常或耗时达到 5 秒**时记录 SQL、绑定参数、执行耗时和异常信息；成功且不足 5 秒的查询不记录。可将 `error_log()` 替换为项目中的日志组件。
 
 ```php
 use EasySwoole\FastDb\Mysql\QueryResult;
@@ -2136,17 +2142,19 @@ final class SlowQueryLogger
 {
     public static function record(QueryResult $result): void
     {
-        $durationMs = $result->getDuration() * 1000;
-        if ($durationMs < 200) {
+        $duration = $result->getDuration();
+        $exception = $result->getException();
+        // 执行异常单独记录，避免超时时间小于慢日志阈值时漏记失败 SQL。
+        if ($exception === null && $duration < 5.0) {
             return;
         }
 
-        $exception = $result->getException();
         error_log(json_encode([
-            'type' => 'slow_query',
+            'type' => $exception !== null ? 'query_error' : 'slow_query',
+            'connection' => $result->getConnectionName(),
             'sql' => $result->getLastPrepareQuery(),
             'params' => $result->getLastBindParams(),
-            'durationMs' => $durationMs,
+            'durationMs' => $duration * 1000,
             'startTime' => $result->getStartTime(),
             'errorMessage' => $exception?->getMessage(),
             'errorCode' => $exception?->getCode(),
@@ -2155,7 +2163,7 @@ final class SlowQueryLogger
 }
 ```
 
-耗时使用 `hrtime()` 的单调时钟计算，系统时间调整不会影响耗时测量；`startTime` 仍为 Unix 时间戳，便于定位日志发生时间。示例按查询执行阶段达到 200 毫秒判定慢查询，排除 SQL 构建、获取连接及日志回调。若需要发现查询执行很快、连接获取很慢的情况，应读取已开启的查询栈，对 `type === 'connectionAcquire'` 事件的 `duration` 设置独立阈值；获取事件不进入全局 `onQuery`。
+耗时使用 `hrtime()` 的单调时钟计算，系统时间调整不会影响耗时测量；`startTime` 仍为 Unix 时间戳，便于定位日志发生时间。示例按查询执行阶段达到 5 秒判定慢查询，执行异常则不受该阈值限制；例如约 3 秒超时的 SQL 也会以 `query_error` 记录。耗时排除 SQL 构建、获取连接及日志回调。若需要发现查询执行很快、连接获取很慢的情况，应读取已开启的查询栈，对 `type === 'connectionAcquire'` 事件的 `duration` 设置独立阈值；获取事件不进入全局 `onQuery`。
 
 ### 方法一：FastDb 全局 onQuery
 
@@ -2204,7 +2212,7 @@ class ConfigModel extends SlowQueryModel
 
 $config = new ConfigModel();
 $config->queryLimit()->where('configId', 1);
-$result = $config->all(); // 本次查询达到阈值时记录慢日志。
+$result = $config->all(); // 执行异常或耗时达到 5 秒时记录日志；异常仍向调用方抛出。
 ```
 
 此方式覆盖实体实例调用的查询，例如 `all()`、`insert()`、`update()`、`delete()` 和关联查询。子类如果重写构造方法，需要调用 `parent::__construct($data)` 才能保留初始化及日志注册。
