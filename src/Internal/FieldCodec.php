@@ -71,7 +71,6 @@ final class FieldCodec
             Property::CONVERT_SPL_BEAN => self::convertSplBean($class, $value),
             Property::CONVERT_BACKED_ENUM_INT => self::convertBackedEnum($class, true, $value),
             Property::CONVERT_BACKED_ENUM_STRING => self::convertBackedEnum($class, false, $value),
-            default => $value,
         };
     }
 
