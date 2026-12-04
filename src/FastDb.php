@@ -72,6 +72,23 @@ class FastDb
         return isset($this->configs[$name]) ? clone $this->configs[$name] : false;
     }
 
+    /** 只读取注册配置和已有池的状态，不创建池或触发其懒初始化。 */
+    public function getPoolStatus(string $name = 'default'): array
+    {
+        $config = $this->configs[$name] ?? throw new RuntimeError("connection {$name} not register yet");
+        $pool = $this->pools[$name] ?? null;
+        return [
+            'initialized' => $pool !== null,
+            'minObjectNum' => $config->getMinObjectNum(),
+            'maxObjectNum' => $config->getMaxObjectNum(),
+        ] + ($pool?->status() ?? [
+            'createdNum' => 0,
+            'idleNum' => 0,
+            'busyNum' => 0,
+            'loadAverageTime' => 0.0,
+        ]);
+    }
+
     public function testDb(string $connectionName = 'default'): bool
     {
         $config = $this->getConfig($connectionName);

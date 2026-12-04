@@ -652,6 +652,60 @@ final class TransactionTest extends TestCase
         $this->assertSame('[2]', $this->observer->query("SELECT items FROM `{$this->table}` WHERE id=1")->fetch_assoc()['items']);
     }
 
+    public function testPoolStatusTracksBorrowAndRecycleWithoutExecutingExtraSql(): void
+    {
+        $this->db->addDb(new Config(array_replace(MYSQL_CONFIG, ['minObjectNum' => 0, 'maxObjectNum' => 2])))
+            ->addDb(new Config(MYSQL_CONFIG), 'other')->configureQueryStack(true);
+        $queries = 0;
+        $this->db->setOnQuery(static function () use (&$queries): void { $queries++; });
+        $this->db->selectConnection('other');
+        $this->assertFalse($this->db->getPoolStatus()['initialized']);
+        $this->assertSame([], (new ReflectionProperty(FastDb::class, 'pools'))->getValue($this->db));
+
+        $result = $this->db->rawQuery('SELECT 17 AS marker', connection: 'default');
+        $stack = $this->db->getQueryStack();
+        for ($read = 0; $read < 2; $read++) {
+            $status = $this->db->getPoolStatus();
+            $this->assertTrue($status['initialized']);
+            $this->assertSame(1, $status['createdNum']);
+            $this->assertSame(0, $status['idleNum']);
+            $this->assertSame(1, $status['busyNum']);
+            $this->assertSame(2, $status['maxObjectNum']);
+            $this->assertIsFloat($status['loadAverageTime']);
+        }
+        $this->assertSame('other', $this->db->selectConnection());
+        $this->assertFalse($this->db->getPoolStatus('other')['initialized']);
+        $this->assertSame($stack, $this->db->getQueryStack());
+        $this->assertSame(1, $queries);
+        $this->assertSame(['marker' => 17], $result->getResultOne());
+
+        $this->db->recycleContext();
+        $status = $this->db->getPoolStatus();
+        $this->assertSame(1, $status['createdNum']);
+        $this->assertSame(1, $status['idleNum']);
+        $this->assertSame(0, $status['busyNum']);
+        $this->assertNull($this->db->getQueryStack());
+        $this->assertSame(1, $queries);
+    }
+
+    public function testPoolStatusReadsPrewarmedAndResetPoolsWithoutRecreatingConnections(): void
+    {
+        $this->db->addDb(new Config(array_replace(MYSQL_CONFIG, ['minObjectNum' => 1, 'maxObjectNum' => 2])));
+        $this->assertFalse($this->db->getPoolStatus()['initialized']);
+        $this->db->preConnect();
+        $this->assertSame([
+            'initialized' => true, 'minObjectNum' => 1, 'maxObjectNum' => 2,
+            'createdNum' => 1, 'idleNum' => 1, 'busyNum' => 0, 'loadAverageTime' => 0.0,
+        ], $this->db->getPoolStatus());
+
+        $this->db->reset();
+        // reset() 保留池对象；读取零状态不能因 minObjectNum=1 而再次建连。
+        $this->assertSame([
+            'initialized' => true, 'minObjectNum' => 1, 'maxObjectNum' => 2,
+            'createdNum' => 0, 'idleNum' => 0, 'busyNum' => 0, 'loadAverageTime' => 0.0,
+        ], $this->db->getPoolStatus());
+    }
+
     public function testDefaultRecycleRollsBackTheSessionAndClearsDiagnostics(): void
     {
         $this->db->configureQueryStack(true);

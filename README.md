@@ -1906,6 +1906,38 @@ $db->reset(); // 重置连接池和定时器，用于生命周期管理。
 
 `reset()` 重置全部连接池和定时器，用于关闭、测试或重新初始化阶段。调用前应先归还上下文连接，并避免其他协程仍在使用连接池。
 
+### 只读连接池状态
+
+```php
+$status = FastDb::getInstance()->getPoolStatus('default');
+
+// 示例：
+// [
+//     'initialized'     => true,
+//     'minObjectNum'    => 4,
+//     'maxObjectNum'    => 20,
+//     'createdNum'      => 16,
+//     'idleNum'         => 10,
+//     'busyNum'         => 6,
+//     'loadAverageTime' => 0.01,
+// ]
+```
+
+`getPoolStatus(string $name = 'default'): array` 读取指定名称的连接池状态，省略名称时始终读取 `default`，不受当前选库影响，也不改变当前选库。该接口使用 `easyswoole/pool` 3.0.7 的状态字段，已锁定旧版本的项目需先更新依赖。
+
+| 字段 | 含义 |
+| --- | --- |
+| `initialized` | FastDb 是否已创建该名称对应的池对象，不表示已建立数据库连接或完成队列初始化 |
+| `minObjectNum` / `maxObjectNum` | 注册配置快照中的最小、最大容量 |
+| `createdNum` | pool 当前登记的容量数量，包含创建中尚未释放的登记 |
+| `idleNum` | 空闲队列中的对象数量 |
+| `busyNum` | `createdNum - idleNum`，包含创建、探活、业务持有、归还清理及销毁过程中尚未释放的容量 |
+| `loadAverageTime` | pool 最近 15 秒累计出队等待耗时除以成功借用次数，单位秒，保留两位小数；不包含本次借用的建连及探活耗时 |
+
+运行状态直接读取 pool 的 `status()`，FastDb 不维护另一套计数。`busyNum` 不能解释为正在执行 SQL 的数量。已注册但池对象尚未创建时，`initialized` 为 false，数量及耗时为 0，配置值照常返回；`reset()` 保留池对象，因此之后 `initialized` 仍为 true，数量归零。
+
+读取状态不创建或初始化池，不建立连接、不执行探活，不借还对象，不触发 `onQuery` 或增加查询栈记录。返回数组是本次读取的快照，后续状态需再次读取。未注册的连接名直接抛出 `RuntimeError`。
+
 ## 原始 SQL 与底层构建器
 
 下文需要导入：
@@ -2289,6 +2321,7 @@ $config = ConfigModel::findRecord(
 | `getInstance()` | 数据库管理单例 |
 | `addDb(Config $config, ?string $name = null)` | 注册配置；返回管理器 |
 | `getConfig(string $name = 'default')` | Config 或 false |
+| `getPoolStatus(string $name = 'default'): array` | 读取注册配置和池状态，不创建或初始化连接池 |
 | `selectConnection(?string $name = null)` | 设置连接名时返回管理器；省略时返回名字 |
 | `withConnection(string $name, callable $callback): mixed` | 临时选库并恢复；回调接收 FastDb，不借还连接或改变事务 |
 | `testDb(string $connectionName = 'default')` | 检查连接，成功 true，失败异常 |
