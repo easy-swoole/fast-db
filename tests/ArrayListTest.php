@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace EasySwoole\FastDb\Tests;
 
 use EasySwoole\FastDb\Beans\ArrayList;
+use EasySwoole\FastDb\Tests\Model\User;
 use PHPUnit\Framework\TestCase;
 
 final class ArrayListTest extends TestCase
@@ -60,5 +61,22 @@ final class ArrayListTest extends TestCase
         $list->remove(0);
         $list[] = ['id' => 3];
         $this->assertSame([['id' => 2], ['id' => 3]], iterator_to_array($list));
+    }
+
+    public function testRemovingAnEntityOrItsPositionPreservesTheSameKeys(): void
+    {
+        $user = new User(['id' => 1]);
+        $other = clone $user;
+        $items = ['east' => $other, 8 => $user, 'west' => $user, 20 => $other];
+        $byEntity = new ArrayList($items);
+        $byPosition = new ArrayList($items);
+
+        $byEntity->remove(clone $user);
+        $this->assertSame($items, $byEntity->list());
+        $byEntity->remove($user);
+        $byPosition->remove(1);
+
+        $this->assertSame(['east' => $other, 'west' => $user, 0 => $other], $byEntity->list());
+        $this->assertSame($byPosition->list(), $byEntity->list());
     }
 }

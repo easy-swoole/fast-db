@@ -327,9 +327,24 @@ final class RelationPreloadTest extends TestCase
         $this->assertCount(1, $this->connection->queries);
         $parents = $this->parents('groupChildren');
         $this->assertCount(3, $this->connection->queries);
+        // 父键依次为 a、a、b、null。JOIN 和 IN 各绑定一次去重后的非空键。
+        $this->assertSame(['a', 'b', 'a', 'b'], $this->connection->queries[2]['parameters']);
         $this->assertSame([14], array_map(static fn ($child) => $child->id, $parents[3]->groupChildren()->list()));
         $this->assertSame([], $parents[2]->groupChildren()->list());
         $this->assertCount(3, $this->connection->queries);
+    }
+
+    public function testPreloadingOnlyNullParentKeysBindsNoValues(): void
+    {
+        $this->connection->database->exec('UPDATE preload_parents SET group_code = NULL');
+        $this->connection->database->exec("INSERT INTO preload_children VALUES (14,1,NULL,'null child','[14]')");
+        $parents = $this->parents('groupChildren');
+
+        foreach ($parents as $parent) {
+            $this->assertSame([14], array_column($parent->groupChildren()->list(), 'id'));
+        }
+        $this->assertCount(2, $this->connection->queries);
+        $this->assertSame([], $this->connection->queries[1]['parameters']);
     }
 
     public function testCaseInsensitiveSqlKeysAreNotGroupedByPhpStringEquality(): void

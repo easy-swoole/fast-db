@@ -980,7 +980,7 @@ unset($result[1]); // 保留其他元素的键。
 
 列表实现 `IteratorAggregate`，每次 `foreach` 使用独立迭代器，支持嵌套遍历。需要手动移动游标时，从 `$result->getIterator()` 获取迭代器。
 
-`remove($indexOrEntity)` 接受数组位置整数或对象实例，对象按身份比较并删除第一个匹配项。整数走 `array_splice` 的位置语义，与 `unset($list[$key])` 的键语义不同。对稀疏索引结果使用 `list()` 取得数组后自行整理更明确。
+`remove($indexOrEntity)` 接受数组位置整数或实体实例。传入实体时，只删除第一个与它是同一实例的元素。两种删除方式都保留其余字符串键，并将剩余数字键从 0 重新编号。需要按原始键删除时使用 `unset($list[$key])`。
 
 `json_encode($result)` 序列化底层数据；`totalCount` 不自动写入 JSON，可在响应中自行包装为 `['list' => $result, 'total' => $result->totalCount()]`。
 

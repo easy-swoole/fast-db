@@ -8,7 +8,6 @@ use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Utility\ReflectionCache;
 use EasySwoole\Mysqli\QueryBuilder;
-use EasySwoole\Mysqli\QueryBuilder\IdentifierSyntax;
 
 /** 仅在显式预加载时创建；计划、分桶及临时父模型只在当前批次内存活。 */
 final class RelationPreloader
@@ -171,34 +170,31 @@ final class RelationPreloader
             $indexName = $token . '_index';
             $alias = $token . '_parents';
             $sql = [];
-            $parameters = [];
+            $nonNullValues = [];
+            $hasNull = false;
             $identities = array_keys($batch);
             $conditions = [];
-            $quotedIndexName = IdentifierSyntax::Standard->identifier($indexName);
-            $parentIndex = IdentifierSyntax::Standard->identifier($alias) . '.' . $quotedIndexName;
+            $builder = clone $plan->builder;
+            $quotedIndexName = $builder->quoteIdentifier($indexName);
+            $parentIndex = $builder->quoteIdentifier($alias) . '.' . $quotedIndexName;
             foreach (array_values($batch) as $index => $value) {
                 $sql[] = 'SELECT ' . $index . ' AS ' . $quotedIndexName;
-                $comparison = $value === null ? $foreign . ' IS NULL' : $foreign . ' = ?';
+                if ($value === null) {
+                    $comparison = $foreign . ' IS NULL';
+                    $hasNull = true;
+                } else {
+                    $comparison = $foreign . ' = ?';
+                    $nonNullValues[] = $value;
+                }
                 $conditions[] = '(' . $parentIndex . ' = ' . $index . ' AND ' . $comparison . ')';
-                if ($value !== null) { $parameters[] = $value; }
             }
             $keys = QueryBuilder::subQuery($alias)->raw(implode(' UNION ALL ', $sql));
-            $builder = clone $plan->builder;
             $columns = $projection;
             if ($appendParentIndex) {
                 $columns[] = QueryBuilder::rawExpression($parentIndex . ' AS ' . $quotedIndexName);
             }
             // 派生表只承载数字位置；键仍作为常量参数比较，保留类型及 collation 规则。
-            $builder->join($keys, QueryBuilder::rawExpression('(' . implode(' OR ', $conditions) . ')', $parameters), 'INNER');
-            $nonNullValues = [];
-            $hasNull = false;
-            foreach ($batch as $value) {
-                if ($value === null) {
-                    $hasNull = true;
-                } else {
-                    $nonNullValues[] = $value;
-                }
-            }
+            $builder->join($keys, QueryBuilder::rawExpression('(' . implode(' OR ', $conditions) . ')', $nonNullValues), 'INNER');
             $builder->groupExistingWhere()->whereGroup(static function (QueryBuilder $query) use ($nonNullValues, $hasNull, $foreign): void {
                 if ($nonNullValues !== []) {
                     $query->whereIn($foreign, $nonNullValues);

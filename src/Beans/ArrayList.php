@@ -80,16 +80,18 @@ class ArrayList  implements IteratorAggregate , JsonSerializable, Countable , Ar
 
     function remove(int|AbstractEntity $indexOrEntity): void
     {
-        if($indexOrEntity instanceof AbstractEntity){
-            foreach ($this->data as $key => $item){
-                if($item === $indexOrEntity){
-                    unset($this->data[$key]);
-                    $this->data = array_values($this->data);
-                    break;
-                }
-            }
-        }else{
+        if (is_int($indexOrEntity)) {
             array_splice($this->data, $indexOrEntity, 1);
+            return;
+        }
+        // 按位置删除会保留其余字符串键，稀疏数字键也不能直接当作位置。
+        $position = 0;
+        foreach ($this->data as $item) {
+            if ($item === $indexOrEntity) {
+                array_splice($this->data, $position, 1);
+                return;
+            }
+            $position++;
         }
     }
 }

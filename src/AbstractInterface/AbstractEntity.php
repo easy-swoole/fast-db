@@ -21,9 +21,7 @@ use EasySwoole\FastDb\Internal\RelationPreloader;
 use EasySwoole\FastDb\Mysql\QueryResult;
 use EasySwoole\FastDb\Utility\ReflectionCache;
 use EasySwoole\Mysqli\QueryBuilder;
-use EasySwoole\Mysqli\QueryBuilder\IdentifierSyntax;
 use EasySwoole\Mysqli\QueryBuilder\Pagination;
-use EasySwoole\Mysqli\QueryBuilder\SelectPlanner;
 use InvalidArgumentException;
 use JsonSerializable;
 
@@ -190,16 +188,15 @@ abstract class AbstractEntity implements JsonSerializable
             if ($column === null) {
                 throw new RuntimeError('chunkById requires a cursor column, an AutoIncrement field or a primary key');
             }
-            $cursorColumn = IdentifierSyntax::Standard->column($column);
-            // SQL 使用完整列引用，结果行使用其中最后一段的原始字段名。
-            preg_match('/(?:^|\.)`((?:[^`]|``)*)`\z/', $cursorColumn, $cursorParts);
-            $cursorField = str_replace('``', '`', $cursorParts[1]);
+            $template = clone $this->queryLimit();
+            $builder = $template->__getQueryBuilder();
+            // SQL 使用完整列引用，结果行按末段的原始字段名取游标。
+            ['sql' => $cursorColumn, 'field' => $cursorField] = $builder->columnReference($column);
             if (!isset($reflection->allProperties()[$cursorField])) {
                 throw new RuntimeError('chunkById cursor column must refer to a mapped field: ' . $column);
             }
-            $template = clone $this->queryLimit();
             // 原条件先成组，确保每页追加的游标条件也约束 OR 的所有分支。
-            $template->__getQueryBuilder()->groupExistingWhere()
+            $builder->groupExistingWhere()
                 ->reorder()->orderByRaw($cursorColumn . ' ASC')->limit($chunkSize);
             $lastId = null;
             $delivered = 0;
@@ -254,10 +251,10 @@ abstract class AbstractEntity implements JsonSerializable
             if ($hasFields) {
                 $expressions = [];
                 foreach ($fields as $fieldName) {
-                    $expressions[] = SelectPlanner::aggregateExpression('COUNT', $fieldName, $fieldName, false);
+                    $expressions[] = $query->aggregateExpression('COUNT', $fieldName, $fieldName);
                 }
             } else {
-                $expressions = [SelectPlanner::aggregateExpression('COUNT', $field ?? '*', 'count', false)];
+                $expressions = [$query->aggregateExpression('COUNT', $field ?? '*', 'count')];
             }
 
             $row = $this->selectAggregateRow($query, $expressions, $group);
@@ -690,12 +687,12 @@ abstract class AbstractEntity implements JsonSerializable
             }
             $multiFields = count($cols) > 1;
 
+            $query = $this->queryLimit()->__getQueryBuilder();
             // 复用驱动的字段引用和别名规则，支持限定列名及保留字字段。
             $fields = [];
             foreach ($cols as $column) {
-                $fields[] = SelectPlanner::aggregateExpression($aggregate, $column, $column, false);
+                $fields[] = $query->aggregateExpression($aggregate, $column, $column);
             }
-            $query = $this->queryLimit()->__getQueryBuilder();
             $ret = $this->selectAggregateRow($query, $fields, $group);
             if ($ret === []) {
                 return $multiFields ? [] : 0;
