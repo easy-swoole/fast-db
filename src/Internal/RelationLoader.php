@@ -8,6 +8,7 @@ use EasySwoole\FastDb\Attributes\RelationType;
 use EasySwoole\FastDb\Beans\ListResult;
 use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\FastDb\FastDb;
+use EasySwoole\FastDb\Utility\ReflectionCache;
 use EasySwoole\Mysqli\QueryBuilder;
 
 /** @internal 负责按需关联的查询组装、缓存和结果转换，不持有父实体或执行回调。 */
@@ -63,14 +64,15 @@ final class RelationLoader
         if ($single && count($rows) > 1) {
             throw new RuntimeError('more than one record hit is no allow in relateOne method');
         }
-        if ($returnAsArray) { return $single ? ($rows[0] ?? null) : $rows; }
+        if ($returnAsArray || $rows === []) { return $single ? ($rows[0] ?? null) : $rows; }
 
         $db = FastDb::getInstance();
+        $properties = ReflectionCache::getInstance()->parseEntity($relate->targetEntity)->allProperties();
         $result = [];
         foreach ($rows as $row) {
             // 上一条记录的构造器可能切库，每条都从查询连接开始回填。
             $db->selectConnection($connectionName);
-            $result[] = $hydrate($relate->targetEntity, $row, $single ? $target : null);
+            $result[] = $hydrate($relate->targetEntity, $row, $properties, $single ? $target : null);
         }
         return $single ? ($result[0] ?? null) : $result;
     }

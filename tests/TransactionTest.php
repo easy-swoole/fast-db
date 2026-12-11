@@ -1418,6 +1418,7 @@ final class TransactionTest extends TestCase
 
     public function testTimeoutInTransactionBlocksFurtherWritesAndRecycleIsClean(): void
     {
+        $this->db->configureQueryStack(true);
         $this->db->begin();
         $entity = new TransactionEntity(['id' => 1, 'value' => 0]);
         $entity->value = 1;
@@ -1427,6 +1428,10 @@ final class TransactionTest extends TestCase
             $this->db->rawQuery('SELECT SLEEP(1)', 0.05);
             $this->fail('Expected timeout');
         } catch (TimeoutException $error) {
+            $firstFailure = $error;
+            $firstSnapshot = $this->db->getQueryStack(-1);
+            $this->assertSame($firstFailure, $firstSnapshot->exception);
+            $this->assertSame('SELECT SLEEP(1)', $firstSnapshot->getLastPrepareQuery());
             $this->assertTrue($client->mysqlClient()->isTransactionLost());
         }
         try {
@@ -1434,6 +1439,12 @@ final class TransactionTest extends TestCase
             $this->fail('Lost transaction must not reconnect and write');
         } catch (TransactionLostException $error) {
             $this->assertSame(0, $error->getCode());
+            $lostAt = $error->getLostAt();
+            $this->assertNotNull($lostAt);
+            $this->assertSame(DriverTimeoutException::class, $error->getCauseClass());
+            $this->assertSame($firstFailure->getCode(), $error->getCauseCode());
+            $this->assertSame($firstFailure->getMessage(), $error->getCauseMessage());
+            $this->assertNull($error->getPrevious());
         }
         foreach (['commit', 'rollback'] as $operation) {
             try {
@@ -1441,10 +1452,17 @@ final class TransactionTest extends TestCase
                 $this->fail('A lost connection must not report transaction completion');
             } catch (TransactionLostException $error) {
                 $this->assertSame(0, $error->getCode());
+                $this->assertSame($lostAt, $error->getLostAt());
+                $this->assertSame(DriverTimeoutException::class, $error->getCauseClass());
+                $this->assertSame($firstFailure->getCode(), $error->getCauseCode());
+                $this->assertSame($firstFailure->getMessage(), $error->getCauseMessage());
             }
         }
         $this->db->recycleContext();
         $this->assertNull($client->mysqlClient());
+        $this->assertNull($this->db->getQueryStack());
+        $this->assertSame($firstFailure, $firstSnapshot->exception);
+        $this->assertSame('SELECT SLEEP(1)', $firstSnapshot->getLastPrepareQuery());
         $this->assertTrue($this->db->begin());
         $this->assertNotSame($client, $this->db->currentConnection());
         $this->write(3); // 等待服务端释放已断开会话持有的行锁。
@@ -1456,6 +1474,91 @@ final class TransactionTest extends TestCase
         $reloaded->value = 1;
         $this->assertTrue($reloaded->update());
         $this->assertSame(1, $this->value());
+    }
+
+    public static function disconnectedTransactionEntries(): array
+    {
+        return [['manual'], ['callback SQL'], ['callback commit']];
+    }
+
+    #[DataProvider('disconnectedTransactionEntries')]
+    public function testDisconnectRequiresExplicitRecycleAndKeepsItsFirstCause(string $entry): void
+    {
+        $this->db->addDb(new Config(array_replace(MYSQL_CONFIG, ['minObjectNum' => 0, 'maxObjectNum' => 1])))
+            ->configureQueryStack(true);
+        $failures = [];
+        $this->db->setOnQuery(static function (QueryResult $result) use (&$failures): void {
+            if ($result->getException() !== null) { $failures[] = $result; }
+        });
+        $client = $serverId = null;
+        $work = function () use ($entry, &$client, &$serverId): void {
+            $this->write(7);
+            $serverId = (int) $this->db->rawQuery('SELECT CONNECTION_ID() AS id')->getResultOne()['id'];
+            $client = $this->db->currentConnection();
+            // 只断开本用例刚借出的会话，验证非超时的真实断连路径。
+            $this->observer->query('KILL CONNECTION ' . $serverId);
+            if ($entry !== 'callback commit') {
+                $this->db->rawQuery('SELECT 42 AS disconnected_statement', 1.0);
+            }
+        };
+        try {
+            if ($entry === 'manual') {
+                $this->db->begin();
+                $work();
+                $this->db->commit();
+            } else {
+                $this->db->transaction($work);
+            }
+            $this->fail('Expected the original disconnection error');
+        } catch (Exception $error) {
+            $original = $error;
+            $this->assertNotInstanceOf(DriverTimeoutException::class, $error);
+            $this->assertNotInstanceOf(TransactionLostException::class, $error);
+            $this->assertSame($error, $failures[0]->getException());
+        }
+
+        $this->assertCount(1, $failures, 'Owned transactions must not add rollback after the session is lost');
+        $firstSql = $entry === 'callback commit' ? 'COMMIT AND NO CHAIN NO RELEASE' : 'SELECT 42 AS disconnected_statement';
+        $this->assertSame($firstSql, $failures[0]->getLastPrepareQuery());
+        $this->assertSame([], $failures[0]->getLastBindParams());
+        $snapshot = $this->db->getQueryStack(-1);
+        $this->assertSame($original, $snapshot->exception);
+        $this->assertSame($client, $this->db->currentConnection());
+        $this->assertFalse($client->mysqlClient()->isConnected());
+        $this->assertTrue($client->mysqlClient()->isTransactionLost());
+        $lostAt = null;
+        foreach (['query', 'commit', 'rollback'] as $operation) {
+            try {
+                if ($operation === 'query') { $this->db->rawQuery('SELECT 88 AS must_not_run'); }
+                else { $this->db->$operation(); }
+                $this->fail('A lost transaction cannot silently continue on another session');
+            } catch (TransactionLostException $error) {
+                $this->assertNotNull($error->getLostAt());
+                $lostAt ??= $error->getLostAt();
+                $this->assertSame($lostAt, $error->getLostAt());
+                $this->assertSame($original::class, $error->getCauseClass());
+                $this->assertSame($original->getCode(), $error->getCauseCode());
+                $this->assertSame($original->getMessage(), $error->getCauseMessage());
+                $this->assertNull($error->getPrevious());
+            }
+            $this->assertSame($client, $this->db->currentConnection());
+        }
+        $this->db->recycleContext();
+        $this->assertNull($this->db->currentConnection());
+        $this->assertNull($client->mysqlClient());
+        $this->assertNull($this->db->getQueryStack());
+        // 清理会移除查询栈，事先保存的只读日志对象仍描述首次失败。
+        $this->assertSame($original, $snapshot->exception);
+        $this->assertSame($firstSql, $snapshot->getLastPrepareQuery());
+        $row = $this->db->rawQuery('SELECT 99 AS marker, CONNECTION_ID() AS id')->getResultOne();
+        $this->assertSame(99, (int) $row['marker']);
+        $this->assertNotSame($serverId, (int) $row['id']);
+        $this->assertNotSame($client, $this->db->currentConnection());
+        $this->assertFalse($this->db->isInTransaction());
+        $this->assertSame(1, $this->db->getPoolStatus()['createdNum']);
+        $stored = $this->db->rawQuery("SELECT value FROM `{$this->table}` WHERE id=1 FOR UPDATE")->getResultOne();
+        $this->assertSame(0, (int) $stored['value']);
+        $this->assertSame(0, $this->value());
     }
 
     public function testDiscardingAnActiveSessionRollsBackItsUncommittedWrite(): void

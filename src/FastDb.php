@@ -45,9 +45,12 @@ class FastDb
         return $this->diagnostics?->stack(Coroutine::getCid(), $index);
     }
 
-    public function setOnQuery(callable $call): static
+    public function setOnQuery(?callable $call): static
     {
-        ($this->diagnostics ??= new QueryDiagnostics())->setOnQuery($call);
+        if ($call !== null) {
+            $this->diagnostics ??= new QueryDiagnostics();
+        }
+        $this->diagnostics?->setOnQuery($call);
         return $this;
     }
 

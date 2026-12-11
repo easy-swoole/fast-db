@@ -203,8 +203,8 @@ final class RelationPreloadCacheTest extends TestCase
                     $this->queries++;
                     return new QueryResult(0.0, 0.0, 0.0, 'default',
                         [['id' => 99, 'parent_id' => $parent->id, 'label' => 'database']]);
-                }, Closure::bind(static fn (string $class, array $row, ?AbstractEntity $target = null) =>
-                    AbstractEntity::hydrateEntity($class, $row, $target), null, AbstractEntity::class));
+                }, Closure::bind(static fn (string $class, array $row, array $properties, ?AbstractEntity $target) =>
+                    AbstractEntity::hydrateEntity($class, $row, $properties, $target), null, AbstractEntity::class));
         } finally {
             $this->resets++;
             $reset();

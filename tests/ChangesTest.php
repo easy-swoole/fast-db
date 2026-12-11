@@ -48,7 +48,7 @@ final class ChangesTest extends TestCase
     protected function tearDown(): void
     {
         if ($this->singleton === null) { return; }
-        $this->db->setOnQuery(static function(): void {});
+        $this->db->setOnQuery(null);
         (new ReflectionProperty(FastDb::class,'currentConnection'))->setValue($this->db,[]);
         $this->singleton->setValue(null,$this->previous);
     }

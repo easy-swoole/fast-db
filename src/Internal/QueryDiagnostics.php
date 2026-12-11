@@ -36,7 +36,7 @@ final class QueryDiagnostics
         $this->enabled = $enabled;
     }
 
-    public function setOnQuery(callable $callback): void
+    public function setOnQuery(?callable $callback): void
     {
         $this->onQuery = $callback;
     }

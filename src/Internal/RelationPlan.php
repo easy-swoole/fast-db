@@ -7,7 +7,7 @@ use EasySwoole\FastDb\Attributes\Relate;
 use EasySwoole\FastDb\Attributes\RelationType;
 use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\Mysqli\QueryBuilder;
-use EasySwoole\Mysqli\QueryBuilder\TableReference;
+use EasySwoole\Mysqli\QueryBuilder\IdentifierSyntax;
 use InvalidArgumentException;
 
 /** @internal 保存一次关联查询的配置，负责追加 FastDb 生成的关联条件。 */
@@ -31,7 +31,7 @@ final class RelationPlan
         if ($target === null) {
             throw new InvalidArgumentException('Relation requires an identifiable target table');
         }
-        return $target . '.' . TableReference::identifier($this->relate->targetProperty);
+        return $target . '.' . IdentifierSyntax::Standard->identifier($this->relate->targetProperty);
     }
 
     /** 只检查 FastDb 自己负责的分页与一对一基数规则。 */

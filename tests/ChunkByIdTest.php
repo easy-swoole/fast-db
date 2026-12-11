@@ -20,6 +20,7 @@ use LogicException;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
@@ -228,12 +229,16 @@ final class ChunkByIdTest extends TestCase
         $this->assertClean($owner);
     }
 
-    public function testExplicitUniqueStringColumnWorksWithoutAPrimaryKey(): void
+    #[TestWith(['stable_key'])]
+    #[TestWith(['`keyset_chunk_records`.`stable_key`'])]
+    public function testExplicitUniqueStringColumnWorksWithoutAPrimaryKey(string $column): void
     {
         $this->seed(5);
         $owner = new KeysetChunkNoPrimaryRecord();
         $seen = [];
-        $this->assertSame(5, $owner->chunkById(static function (KeysetChunkNoPrimaryRecord $row) use (&$seen): void { $seen[] = $row->stable_key; }, 2, 'stable_key'));
+        $this->assertSame(5, $owner->chunkById(static function (KeysetChunkNoPrimaryRecord $row) use (&$seen): void {
+            $seen[] = $row->stable_key;
+        }, 2, $column));
         $this->assertSame(['key-01', 'key-02', 'key-03', 'key-04', 'key-05'], $seen);
         $this->assertSame(['key-02'], $this->pages()[1]['parameters']);
     }

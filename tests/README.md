@@ -37,6 +37,15 @@ php tests/run.php --filter TransactionTest --display-all-issues
 
 These tests cover commit/rollback visibility, CHAIN/RELEASE, row-lock client timeout, server lock-wait error 1205, deadlock 1213, pool acquisition timeout and recovery, raw/prepared query timeout, and lost-transaction recycling. A local TCP proxy forwards transactions to the configured real server, then delays their responses to verify begin/commit/rollback deadlines and the case where the server commits before the client times out.
 
+事务失效和异常优先级回归使用 mysqli 5.1.8 的原因摘要接口：
+
+```sh
+php tests/run.php --testsuite unit --filter TransactionScopeObserverTest --display-all-issues
+php tests/run.php --testsuite integration --filter 'testTimeoutInTransaction|testDisconnectRequiresExplicitRecycle' --display-all-issues
+```
+
+本地协议用例验证回调事务保留首次 SQL 异常、回滚超时不覆盖它、提交失败不追加回滚或重试，以及手动 catch/finally 写法对最外层异常的影响。真实 MySQL 用例仅 KILL 当前用例创建的连接，验证非超时断连、首次失效原因稳定、回收前拒绝继续操作、回收后使用新会话、未提交写入撤销；不会断开其他连接。首次 SQL 通过只读 QueryResult/QueryStack 保存，原因未知时不会伪造超时原因。
+
 协程取消回归同样位于 `TransactionTest`，可单独执行：
 
 ```sh

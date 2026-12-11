@@ -40,7 +40,11 @@ class Property
 
     public function getDefaultValue(): mixed
     {
-        return self::copyDefaultValue($this->defaultValue);
+        $value = $this->defaultValue;
+        if (!is_object($value) && !is_array($value)) {
+            return $value;
+        }
+        return self::copyDefaultValue($value);
     }
 
     private static function copyDefaultValue(mixed $value): mixed

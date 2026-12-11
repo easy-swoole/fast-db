@@ -21,9 +21,9 @@ use EasySwoole\FastDb\Internal\RelationPreloader;
 use EasySwoole\FastDb\Mysql\QueryResult;
 use EasySwoole\FastDb\Utility\ReflectionCache;
 use EasySwoole\Mysqli\QueryBuilder;
+use EasySwoole\Mysqli\QueryBuilder\IdentifierSyntax;
 use EasySwoole\Mysqli\QueryBuilder\Pagination;
 use EasySwoole\Mysqli\QueryBuilder\SelectPlanner;
-use EasySwoole\Mysqli\QueryBuilder\TableReference;
 use InvalidArgumentException;
 use JsonSerializable;
 
@@ -104,7 +104,8 @@ abstract class AbstractEntity implements JsonSerializable
     }
 
     /** 部分投影仍可读取，但默认值不能成为数据库行的更新或删除依据。 */
-    private static function hydrateEntity(string $class, array $row, ?AbstractEntity $entity = null): AbstractEntity
+    private static function hydrateEntity(string $class, array $row, array $properties,
+        ?AbstractEntity $entity = null): AbstractEntity
     {
         if ($entity === null) {
             $entity = new $class($row);
@@ -112,7 +113,6 @@ abstract class AbstractEntity implements JsonSerializable
             $entity->setData($row, true);
         }
         // 查询行决定已加载的字段，初始化默认值不能补齐投影中省略的键。
-        $properties = ReflectionCache::getInstance()->parseEntity($class)->allProperties();
         $providedFields = [];
         foreach ($row as $field => $value) {
             if (isset($properties[$field])) {
@@ -190,7 +190,7 @@ abstract class AbstractEntity implements JsonSerializable
             if ($column === null) {
                 throw new RuntimeError('chunkById requires a cursor column, an AutoIncrement field or a primary key');
             }
-            $cursorColumn = TableReference::column($column);
+            $cursorColumn = IdentifierSyntax::Standard->column($column);
             // SQL 使用完整列引用，结果行使用其中最后一段的原始字段名。
             preg_match('/(?:^|\.)`((?:[^`]|``)*)`\z/', $cursorColumn, $cursorParts);
             $cursorField = str_replace('``', '`', $cursorParts[1]);
@@ -652,22 +652,10 @@ abstract class AbstractEntity implements JsonSerializable
         $db = $returnAsArray ? null : FastDb::getInstance();
         // 回填使用查询连接，避免实体初始化或属性转换器中的选库影响调用方。
         $connectionToRestore = $db?->selectConnection();
-        $needsPerRowReset = false;
-        if ($db !== null) {
-            $entityRef = ReflectionCache::getInstance()->parseEntity(static::class);
-            $needsPerRowReset = $entityRef->getOnInitialize() !== null;
-            if (!$needsPerRowReset) {
-                foreach ($entityRef->allProperties() as $property) {
-                    if ($property->convertMode === Property::CONVERT_INTERFACE
-                        || $property->convertMode === Property::CONVERT_SPL_BEAN) {
-                        $needsPerRowReset = true;
-                        break;
-                    }
-                }
-            }
-            $db->selectConnection($queryConnection);
-        }
         try {
+            if ($db !== null) {
+                $properties = ReflectionCache::getInstance()->parseEntity(static::class)->allProperties();
+            }
             foreach ($rows as $item) {
                 foreach ($hideFields as $field) {
                     unset($item[$field]);
@@ -677,11 +665,9 @@ abstract class AbstractEntity implements JsonSerializable
                     continue;
                 }
 
-                // 仅当存在初始化钩子或自定义对象转换器时才可能切库，逐行重置为查询连接。
-                if ($needsPerRowReset) {
-                    $db->selectConnection($queryConnection);
-                }
-                $entity = self::hydrateEntity(static::class, $item);
+                // 上一行的构造或字段转换可能切库，每行都从实际查询连接开始回填。
+                $db->selectConnection($queryConnection);
+                $entity = self::hydrateEntity(static::class, $item, $properties);
                 $entity->inheritedOutput = $inheritedOutput;
                 $list[] = $entity;
             }

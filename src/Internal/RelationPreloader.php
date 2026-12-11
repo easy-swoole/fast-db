@@ -8,7 +8,7 @@ use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Utility\ReflectionCache;
 use EasySwoole\Mysqli\QueryBuilder;
-use EasySwoole\Mysqli\QueryBuilder\TableReference;
+use EasySwoole\Mysqli\QueryBuilder\IdentifierSyntax;
 
 /** 仅在显式预加载时创建；计划、分桶及临时父模型只在当前批次内存活。 */
 final class RelationPreloader
@@ -174,8 +174,8 @@ final class RelationPreloader
             $parameters = [];
             $identities = array_keys($batch);
             $conditions = [];
-            $quotedIndexName = TableReference::identifier($indexName);
-            $parentIndex = TableReference::identifier($alias) . '.' . $quotedIndexName;
+            $quotedIndexName = IdentifierSyntax::Standard->identifier($indexName);
+            $parentIndex = IdentifierSyntax::Standard->identifier($alias) . '.' . $quotedIndexName;
             foreach (array_values($batch) as $index => $value) {
                 $sql[] = 'SELECT ' . $index . ' AS ' . $quotedIndexName;
                 $comparison = $value === null ? $foreign . ' IS NULL' : $foreign . ' = ?';

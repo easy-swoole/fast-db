@@ -60,7 +60,7 @@ final class RelationPreloadTest extends TestCase
     protected function tearDown(): void
     {
         if ($this->singleton === null) { return; }
-        $this->db->setOnQuery(static function (): void {});
+        $this->db->setOnQuery(null);
         (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
         $this->singleton->setValue(null, $this->originalInstance);
     }
@@ -280,6 +280,17 @@ final class RelationPreloadTest extends TestCase
         $this->assertCount(2, $this->connection->queries);
     }
 
+    public function testScalarOnlyEntitiesStartEveryConstructorOnTheQueryConnection(): void
+    {
+        $owner = new PreloadFixtureSwitchingChild();
+        $owner->queryLimit()->orderBy('id', 'ASC');
+        $children = $owner->all()->list();
+
+        $this->assertSame([11, 12, 13], array_column($children, 'id'));
+        $this->assertSame(['default', 'default', 'default'], array_column($children, 'hydrationConnection'));
+        $this->assertSame('default', $this->db->selectConnection());
+    }
+
     public function testDuplicateOneRelationStillRaisesTheExistingCardinalityError(): void
     {
         $this->connection->database->exec("INSERT INTO preload_profiles VALUES (24,3,'duplicate')");
@@ -425,6 +436,26 @@ final class RelationPreloadTest extends TestCase
             $this->assertSame('observer', $this->db->selectConnection(), $entry);
         }
         $this->db->selectConnection('default');
+    }
+
+    public function testPartialRowsRestoreTheQueryConnectionAndExcludeTheKeySuppliedByTheHook(): void
+    {
+        $owner = new PreloadFixtureSwitchingParent();
+        $this->db->selectConnection('default');
+        $owner->queryLimit()->fields(['name'])->orderBy('id', 'ASC');
+        $parents = $owner->all()->list();
+
+        $this->assertSame(['default', 'default', 'default'], array_column($parents, 'initializedOn'));
+        $this->assertSame('default', $this->db->selectConnection());
+        $this->assertSame(1, $parents[0]->id);
+        $parents[0]->name = 'changed';
+        try {
+            $parents[0]->update();
+            $this->fail('An initializer cannot supply a primary key omitted by the query');
+        } catch (RuntimeError $error) {
+            $this->assertStringContainsString('without primary key value', $error->getMessage());
+        }
+        $this->assertCount(1, $this->connection->queries);
     }
 
     #[DataProvider('parentOutputModes')]
@@ -1018,6 +1049,20 @@ class PreloadFixtureInitializingParent extends PreloadFixtureParent
     }
 }
 
+#[OnInitialize('initializeParent')]
+class PreloadFixtureSwitchingParent extends PreloadFixtureParent
+{
+    public string $initializedOn;
+
+    protected function initializeParent(): void
+    {
+        $db = FastDb::getInstance();
+        $this->initializedOn = $db->selectConnection();
+        $this->setData(['id' => 1], true);
+        $db->selectConnection('other');
+    }
+}
+
 class PreloadFixtureConvertedParent extends PreloadFixtureParent
 {
     #[Property(convertObject: PreloadFixtureConnectionKey::class)]
@@ -1058,9 +1103,13 @@ class PreloadFixtureChild extends AbstractEntity
     public function tableName(): string { return 'preload_children'; }
 }
 
-class PreloadFixtureSwitchingChild extends PreloadFixtureChild
+class PreloadFixtureSwitchingChild extends AbstractEntity
 {
+    #[Property] public int $id;
+    #[Property] public int $parent_id;
     public string $hydrationConnection;
+
+    public function tableName(): string { return 'preload_children'; }
 
     public function __construct(?array $data = null)
     {

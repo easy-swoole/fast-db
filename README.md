@@ -4,7 +4,7 @@
 
 FastDb 是面向 Swoole 协程环境的 MySQL 数据访问库，组合连接池、SQL 构建器和基于 PHP Attributes 的实体映射。可以在 EasySwoole 框架内使用，也可以独立使用。
 
-本文面向 `3.x` 分支，使用 `easyswoole/mysqli` ^5.1 和 `easyswoole/pool` 3.x，以当前 `src/` 和 `composer.json` 为准。实体 API 位于 `AbstractEntity`，数据库与连接管理位于 `FastDb`，SQL 构建能力由 `easyswoole/mysqli` 提供。实体查询使用 mysqli 5.1.6 的查询状态和总数设置接口，已锁定较早版本的项目需先更新 `easyswoole/mysqli`。
+本文面向 `3.x` 分支，使用 `easyswoole/mysqli` ^5.1 和 `easyswoole/pool` 3.x。实体 API 位于 `AbstractEntity`，数据库与连接管理位于 `FastDb`，SQL 构建能力由 `easyswoole/mysqli` 提供。
 
 ## 内部执行与实体状态
 
@@ -1605,28 +1605,46 @@ class RelatedUser extends User
 
 ```php
 $db = FastDb::getInstance();
-if (!$db->begin()) {
-    throw new RuntimeException('Cannot begin transaction');
-}
+// $logger 是应用提供的日志对象，日志实现应自行处理记录失败。
 try {
-    $user = User::findRecord(1, selectForUpdate: true);
-    if ($user === null) {
-        throw new RuntimeException('User not found');
+    if (!$db->begin()) {
+        throw new RuntimeException('Cannot begin transaction');
     }
-    $user->score += 10;
-    if (!$user->update()) {
-        throw new RuntimeException('Update failed');
+    try {
+        $user = User::findRecord(1, selectForUpdate: true);
+        if ($user === null) {
+            throw new RuntimeException('User not found');
+        }
+        $user->score += 10;
+        if (!$user->update()) {
+            throw new RuntimeException('Update failed');
+        }
+    } catch (Throwable $original) {
+        // 先记录首次异常，不能等回滚成功后再记录。
+        $logger->error('Transaction operation failed', ['exception' => $original]);
+        try {
+            if ($db->isInTransaction()) {
+                $db->rollback();
+            }
+        } catch (Throwable $rollbackError) {
+            $logger->error('Transaction rollback failed', [
+                'exception' => $rollbackError,
+                'originalException' => $original,
+            ]);
+        }
+        throw $original;
     }
+    // 提交单独执行；提交失败直接交给上层，不重放业务。
     if (!$db->commit()) {
         throw new RuntimeException('Commit failed');
     }
-} catch (Throwable $exception) {
-    if ($db->isInTransaction()) {
-        $db->rollback();
-    }
-    throw $exception;
+} finally {
+    // 本例拥有整个手动事务作用域；退出时只归还资源，不继续写库。
+    $db->recycleContext();
 }
 ```
+
+此示例管理一段完整的手动事务，并在退出时归还当前协程持有的连接。COMMIT 在业务 catch 之外，提交异常不会进入该回滚分支；finally 中的归还仍按 `transactionRecycleAction` 处理残余活动事务，默认回滚。加入外层已有事务的业务片段，应由外层管理事务和连接回收。日志通过应用的 `$logger` 记录，日志实现自身的失败处理由应用负责；SQL 和绑定参数可通过下文的 `onQuery` 日志记录。
 
 | 方法 | 行为 |
 | --- | --- |
@@ -1636,6 +1654,10 @@ try {
 | `isInTransaction($connection = null)` | 转发到当前或指定 Connection 的协议状态 getter |
 
 上表描述手动事务入口；下面的 `transaction()` 只根据入口连接是否已有事务，决定本层是否负责开始、提交和异常回滚。
+
+`rollback()` 自身也可能因断连、超时或事务已丢失而失败。在 catch 中直接调用它，可能使首次异常来不及记录或重新抛出。应先记录首次异常，再单独捕获回滚异常，最后抛出原异常。`isInTransaction() === false` 只表示没有可操作的活动事务，也可能是事务已经丢失，不能据此认为提交成功；丢失的会话应按连接生命周期回收。
+
+finally 只做资源清理，不继续实体 `update()` 或其他业务写入。失效连接尚未回收时，后续写入会再次抛出 `TransactionLostException`；已经回收后再写入，则可能借到新连接并自动提交，脱离原事务。finally 抛出的异常还会改变外层最终收到的异常。PHP 可能通过 `getPrevious()` 链接正在传播的异常，但 catch 中已捕获的首次异常不一定会自动进入异常链。
 
 ### 指定连接、flags 和超时
 
@@ -1653,14 +1675,24 @@ use EasySwoole\Mysqli\Transaction\TransactionCompletionFlags;
 | `$timeout` | `?float` | 单次事务 SQL 的超时秒数，必须大于零；null 使用配置 timeout |
 
 ```php
-$db->invoke(function (Connection $client) use ($db): void {
+$db->invoke(function (Connection $client) use ($db, $logger): void {
     $db->begin($client, TransactionStartFlags::ReadWrite, 1.0);
     try {
         // 使用该连接执行本次业务 SQL。
         $db->rawQuery('UPDATE users SET score = score + 1 WHERE id = 1', 0.5);
-    } catch (Throwable $error) {
-        $db->rollback($client, TransactionCompletionFlags::NoChainNoRelease, 1.0);
-        throw $error;
+    } catch (Throwable $original) {
+        $logger->error('Transaction operation failed', ['exception' => $original]);
+        try {
+            if ($db->isInTransaction($client)) {
+                $db->rollback($client, TransactionCompletionFlags::NoChainNoRelease, 1.0);
+            }
+        } catch (Throwable $rollbackError) {
+            $logger->error('Transaction rollback failed', [
+                'exception' => $rollbackError,
+                'originalException' => $original,
+            ]);
+        }
+        throw $original;
     }
     $db->commit($client, TransactionCompletionFlags::NoChainNoRelease, 0.5);
 });
@@ -2062,11 +2094,49 @@ FastDb 的超时异常继承 `EasySwoole\FastDb\Exception\Exception`。调用方
 
 这里覆盖 FastDb Connection 的 query/rawQuery 执行路径；获取连接前的连接池等待或建连失败、直接使用依赖 Client/prepare 的异常遵循各自入口。记录绑定参数时应按业务需要保护敏感数据。提交超时的结果需要核实，不能据此直接认定回滚。
 
+### 事务失效原因（mysqli 5.1.8）
+
+事务期间连接意外中断后，mysqli 标记事务已丢失。首次 SQL 的异常仍按原类型传播，例如 FastDb 的 `TimeoutException` 或 mysqli 的普通执行异常；后续 SQL、提交或回滚会抛出 `EasySwoole\Mysqli\Exception\TransactionLostException`，FastDb 不包装或吞掉它。
+
+mysqli 5.1.8 为事务失效异常增加了以下诊断方法：
+
+| 方法 | 返回内容 |
+| --- | --- |
+| `getLostAt(): ?float` | 首次记录事务失效的 Unix 时间戳，单位秒，包含小数 |
+| `getCauseClass(): ?string` | 导致事务首次失效的异常类名 |
+| `getCauseCode(): int\|string\|null` | 导致事务首次失效的错误码 |
+| `getCauseMessage(): ?string` | 首次失效原因的消息摘要，内容可能被压缩或截断 |
+
+```php
+use EasySwoole\Mysqli\Exception\TransactionLostException;
+
+try {
+    $db->rawQuery('SELECT 1');
+} catch (TransactionLostException $error) {
+    $logger->error('MySQL transaction lost', [
+        'exception' => $error,
+        'lostAt' => $error->getLostAt(),
+        'causeClass' => $error->getCauseClass(),
+        'causeCode' => $error->getCauseCode(),
+        'causeMessage' => $error->getCauseMessage(),
+    ]);
+    throw $error;
+}
+```
+
+这些字段保存的是首次导致会话失效的标量摘要，不保存完整原异常或首次 SQL，也不会自动把原异常对象放入 `getPrevious()`。原因未知时，原因字段可以为 null，不能仅凭 `transactionLost` 判定为查询超时。驱动记录的是底层异常类，超时原因通常是 mysqli 的 `TimeoutException`，而业务首次收到的异常可以是 FastDb 的超时包装。
+
+首次会话失效也不一定是首次业务错误：例如普通 SQL 错误发生后会话仍有效，随后回滚超时，失效摘要记录的是回滚超时。请在每条失败 SQL 的 `onQuery` 中及时记录 SQL、参数和异常，并通过应用请求标识关联日志；不要把后来 ROLLBACK 的 SQL 当成首次失败 SQL。查询栈有容量上限，且在 `recycleContext()` 或协程退出时清空，不能替代持久日志。
+
+FastDb 会保留当前协程已经借出的失效连接，后续操作由驱动拒绝，不会透明重连后继续原事务。归还时关闭失效会话；关闭后的对象会在后续借用前被淘汰，再创建新连接。新连接属于后续独立操作，不恢复或重放原事务。COMMIT 超时或断连时，仍需核实业务记录才能判断是否已经提交。
+
 ## 查询日志与查询栈
 
 `onQuery` 只用于调试、日志和执行后检查。回调读取只读的 `QueryResult`，检查未通过时可以抛异常。请把其他查询、切换连接、修改查询配置和事务操作放在回调外。回调在 SQL 执行之后触发。异常会向调用方传播，实体写入的自增 ID 和比较基准仅在查询正常返回后更新。已自动提交的写入仍然生效，需要时由业务核对结果并重新加载实体。日志或检查失败若只应留在回调内，请在回调内用 `try/catch` 处理。
 
 ### 全局回调
+
+用 `$db->setOnQuery(null)` 可以取消该 FastDb 实例的全局回调。已开启的查询栈继续记录，已有记录和实体级回调也会保留。
 
 ```php
 $db->setOnQuery(function (QueryResult $result): void {
@@ -2337,7 +2407,7 @@ $config = ConfigModel::findRecord(
 | `recycleContext(): void` | 归还当前协程全部连接，未结束数据库事务由池清理 |
 | `preConnect()` | 预热各连接池 |
 | `reset()` | 重置全部连接池和定时器 |
-| `setOnQuery(callable $call)` | 设置全局回调；返回管理器 |
+| `setOnQuery(?callable $call)` | 设置全局回调，传 `null` 取消；返回管理器 |
 | `configureQueryStack(bool $enabled, int $maxStackSize = 256): static` | 每协程保留最近 N 条查询/获取连接事件；启停均应用容量，缩小时立即裁剪已有栈 |
 | `getQueryStack(?int $index = null)` | 整栈、单项或 null；事件类型由 type 区分 |
 

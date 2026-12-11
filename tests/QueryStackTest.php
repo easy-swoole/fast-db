@@ -9,6 +9,7 @@ use EasySwoole\FastDb\Exception\RuntimeError;
 use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Mysql\Pool;
+use EasySwoole\FastDb\Mysql\QueryResult;
 use EasySwoole\Mysqli\Config as DriverConfig;
 use EasySwoole\Mysqli\QueryBuilder;
 use EasySwoole\Pool\ObjectInterface;
@@ -87,6 +88,21 @@ final class QueryStackTest extends TestCase
         $this->assertCount(3, $db->getQueryStack());
         $this->assertNull($db->getQueryStack(-4));
         $this->assertNull($db->getQueryStack(3));
+    }
+
+    public function testClearingTheGlobalObserverLeavesQueryTracingActive(): void
+    {
+        $db = $this->database();
+        $observed = [];
+        $db->setOnQuery(static function (QueryResult $result) use (&$observed): void {
+            $observed[] = $result->getRawSql();
+        });
+        $db->rawQuery('SELECT 1');
+        $this->assertSame($db, $db->setOnQuery(null));
+        $db->rawQuery('SELECT 2');
+
+        $this->assertSame(['SELECT 1'], $observed);
+        $this->assertSame(['SELECT 1', 'SELECT 2'], $this->sql($db));
     }
 
     public function testOnlyQueryIsAvailableAtMinusOne(): void
