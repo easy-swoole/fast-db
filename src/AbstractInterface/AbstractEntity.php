@@ -198,15 +198,17 @@ abstract class AbstractEntity implements JsonSerializable
                 throw new RuntimeError('chunkById cursor column must refer to a mapped field: ' . $column);
             }
             $template = clone $this->queryLimit();
+            // 原条件先成组，确保每页追加的游标条件也约束 OR 的所有分支。
+            $template->__getQueryBuilder()->groupExistingWhere()
+                ->reorder()->orderByRaw($cursorColumn . ' ASC')->limit($chunkSize);
             $lastId = null;
             $delivered = 0;
             $tableName = $connectionName = null;
             while (true) {
                 $selection = clone $template;
-                // 原条件先成组，避免 OR 绕过本页的游标边界。
-                $builder = $selection->__getQueryBuilder()->groupExistingWhere();
-                if ($lastId !== null) { $builder->where($cursorColumn, $lastId, '>'); }
-                $builder->reorder()->orderByRaw($cursorColumn . ' ASC')->limit($chunkSize);
+                if ($lastId !== null) {
+                    $selection->__getQueryBuilder()->where($cursorColumn, $lastId, '>');
+                }
                 $this->queryBuilder = $selection;
                 $page = $this->selectRows($selection, tableName: $tableName, connectionName: $connectionName,
                     cursorField: $cursorField);
