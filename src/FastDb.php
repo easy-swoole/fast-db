@@ -419,6 +419,7 @@ class FastDb
 
         Coroutine::defer(function ()use($cid,$name){
             unset($this->currentConnection[$cid][$name]);
+            if ($this->currentConnection[$cid] === []) { unset($this->currentConnection[$cid]); }
             unset( $this->queryStack[$cid]);
         });
         return $this->currentConnection[$cid][$name];
