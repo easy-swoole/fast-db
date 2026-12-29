@@ -13,7 +13,6 @@ namespace EasySwoole\FastDb\Tests;
 
 use EasySwoole\FastDb\Config;
 use EasySwoole\FastDb\FastDb;
-use EasySwoole\Utility\File;
 use Swoole\Timer;
 
 class BaseTestCase extends EntityTestCase
@@ -44,9 +43,7 @@ class BaseTestCase extends EntityTestCase
         $config = new Config(MYSQL_CONFIG);
         $fastDb = (new FastDb())->addDb($config);
 
-        $ddlFileDirs = File::scanDirectory(__DIR__ . '/resources');
-        $ddlFiles = $ddlFileDirs['files'];
-        foreach ($ddlFiles as $ddlFile) {
+        foreach (glob(__DIR__ . '/resources/*.sql') as $ddlFile) {
             $sql = trim(file_get_contents($ddlFile));
             $fastDb->rawQuery($sql);
         }
