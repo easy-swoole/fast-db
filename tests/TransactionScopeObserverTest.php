@@ -16,14 +16,12 @@ use EasySwoole\Mysqli\Exception\TimeoutException as DriverTimeoutException;
 use EasySwoole\Mysqli\Exception\TransactionLostException;
 use EasySwoole\Mysqli\Protocol\Connection as ProtocolConnection;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
-use Swoole\Coroutine;
 use Swoole\Coroutine\Socket;
 use Throwable;
 
-final class TransactionScopeObserverTest extends TestCase
+final class TransactionScopeObserverTest extends EntityTestCase
 {
     public function testCommitObserverFailureDoesNotSendRollbackAfterACompletedCommit(): void
     {
@@ -235,38 +233,33 @@ final class TransactionScopeObserverTest extends TestCase
     public function testFinallyEntityWriteChangesTheOutermostExceptionAndRetainsTheUnwindingError(): void
     {
         $this->connected(function (FastDb $db, Connection $connection, Socket $peer): void {
-            $singleton = new ReflectionProperty(FastDb::class, 'instance');
-            $previous = $singleton->getValue();
-            $singleton->setValue(null, $db);
             $failures = [];
             $db->setOnQuery(static function (QueryResult $result) use (&$failures): void {
                 if ($result->getException() !== null) { $failures[] = $result; }
             });
+            $entity = new User(['id' => 1, 'name' => 'before']);
+            $entity->name = 'after';
+            $this->reply($peer, 1);
+            $db->begin();
+            $original = null;
             try {
-                $entity = new User(['id' => 1, 'name' => 'before']);
-                $entity->name = 'after';
-                $this->reply($peer, 1);
-                $db->begin();
-                $original = null;
-                try {
-                    try { $db->rawQuery('SELECT 43 AS first_statement', 0.005); }
-                    catch (Throwable $error) { $original = $error; throw $error; }
-                    finally { $entity->update(); }
-                } catch (TransactionLostException $error) {
-                    $this->assertInstanceOf(TimeoutException::class, $original);
-                    $this->assertNotSame($original, $error);
-                    $this->assertSame($original, $error->getPrevious());
-                    $this->assertSame(DriverTimeoutException::class, $error->getCauseClass());
-                }
-                $this->assertCount(2, $failures);
-                $this->assertSame($original, $failures[0]->getException());
-                $this->assertSame('SELECT 43 AS first_statement', $failures[0]->getLastPrepareQuery());
-                $this->assertStringStartsWith('UPDATE', $failures[1]->getLastPrepareQuery());
-                $this->assertSame(['after', 1], $failures[1]->getLastBindParams());
-                $this->assertTrue($entity->hasChange('name'));
-                $this->assertSame($connection, $db->currentConnection());
-                $this->assertCommands($peer, ['START TRANSACTION', 'SELECT 43']);
-            } finally { $singleton->setValue(null, $previous); }
+                try { $db->rawQuery('SELECT 43 AS first_statement', 0.005); }
+                catch (Throwable $error) { $original = $error; throw $error; }
+                finally { $entity->update(); }
+            } catch (TransactionLostException $error) {
+                $this->assertInstanceOf(TimeoutException::class, $original);
+                $this->assertNotSame($original, $error);
+                $this->assertSame($original, $error->getPrevious());
+                $this->assertSame(DriverTimeoutException::class, $error->getCauseClass());
+            }
+            $this->assertCount(2, $failures);
+            $this->assertSame($original, $failures[0]->getException());
+            $this->assertSame('SELECT 43 AS first_statement', $failures[0]->getLastPrepareQuery());
+            $this->assertStringStartsWith('UPDATE', $failures[1]->getLastPrepareQuery());
+            $this->assertSame(['after', 1], $failures[1]->getLastBindParams());
+            $this->assertTrue($entity->hasChange('name'));
+            $this->assertSame($connection, $db->currentConnection());
+            $this->assertCommands($peer, ['START TRANSACTION', 'SELECT 43']);
         });
     }
 
@@ -302,11 +295,9 @@ final class TransactionScopeObserverTest extends TestCase
         $state->established(); $state->applyServerStatus(2);
         $connection = new Connection($config); $connection->connectionName = 'default';
         (new ReflectionProperty(Client::class, 'mysqlClient'))->setValue($connection, $protocol);
-        $db = new FastDb();
-        $current = new ReflectionProperty(FastDb::class, 'currentConnection');
-        $current->setValue($db, [Coroutine::getCid() => ['default' => $connection]]);
+        $db = $this->useEntityConnection($connection);
         try { $test($db, $connection, $peer, $protocol); }
-        finally { $current->setValue($db, []); $connection->close(); $peer->close(); }
+        finally { $connection->close(); $peer->close(); }
     }
 
     private function reply(Socket $peer, int $status): void

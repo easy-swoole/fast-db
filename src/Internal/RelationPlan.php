@@ -36,7 +36,7 @@ final class RelationPlan
     /** 只检查 FastDb 自己负责的分页与一对一基数规则。 */
     public function checkPagination(bool $preload = false): void
     {
-        if (in_array('SQL_CALC_FOUND_ROWS', $this->builder->getQueryOptions(), true)) {
+        if ($this->builder->isWithTotalCount()) {
             throw new RuntimeError('Relation does not support withTotalCount()');
         }
         if ($this->builder->getLimitRowCount() !== null && ($preload || $this->relate->type === RelationType::One)) {

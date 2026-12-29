@@ -7,12 +7,12 @@ namespace EasySwoole\FastDb\Tests;
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
 use EasySwoole\FastDb\Beans\ArrayList;
 use EasySwoole\FastDb\FastDb;
+use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\User;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 
-final class RefactorBoundaryTest extends TestCase
+final class RefactorBoundaryTest extends EntityTestCase
 {
     public function testSparseCollectionUsesKeysForIdentityRemoval(): void
     {
@@ -39,22 +39,18 @@ final class RefactorBoundaryTest extends TestCase
 
     public function testFailedWriteConsumesQueryOptionsWithoutAcceptingChanges(): void
     {
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $db = $this->createStub(FastDb::class);
-        $db->method('query')->willThrowException(new RuntimeException('SQL failure'));
-        $instance->setValue(null, $db);
-        try {
-            $user = new User(['id' => 1, 'name' => 'A']);
-            $user->name = 'B';
-            $user->queryLimit()->fields(['name']);
-            try { $user->update(); $this->fail('Expected SQL failure'); }
-            catch (RuntimeException $error) { $this->assertSame('SQL failure', $error->getMessage()); }
-            $this->assertNull($user->queryLimit()->getFields());
-            $state = (new ReflectionProperty(AbstractEntity::class, 'entityState'))->getValue($user);
-            $this->assertSame('A', $state->baseline['name']);
-            $this->assertSame('B', $user->name);
-        } finally { $instance->setValue(null, $original); }
+        $client = $this->createStub(Connection::class);
+        $client->method('query')->willThrowException(new RuntimeException('SQL failure'));
+        $this->useEntityConnection($client);
+        $user = new User(['id' => 1, 'name' => 'A']);
+        $user->name = 'B';
+        $user->queryLimit()->fields(['name']);
+        try { $user->update(); $this->fail('Expected SQL failure'); }
+        catch (RuntimeException $error) { $this->assertSame('SQL failure', $error->getMessage()); }
+        $this->assertNull($user->queryLimit()->getFields());
+        $state = (new ReflectionProperty(AbstractEntity::class, 'entityState'))->getValue($user);
+        $this->assertSame('A', $state->baseline['name']);
+        $this->assertSame('B', $user->name);
     }
 
     public function testAggregateRejectsEmptyColumns(): void

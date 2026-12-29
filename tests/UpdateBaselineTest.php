@@ -4,30 +4,13 @@ declare(strict_types=1);
 
 namespace EasySwoole\FastDb\Tests;
 
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\User;
 use EasySwoole\Mysqli\QueryBuilder;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class UpdateBaselineTest extends TestCase
+final class UpdateBaselineTest extends EntityTestCase
 {
     private array $queries = [];
-    private ReflectionProperty $instance;
-    private mixed $original;
-
-    protected function setUp(): void
-    {
-        $this->instance = new ReflectionProperty(FastDb::class, 'instance');
-        $this->original = $this->instance->getValue();
-    }
-
-    protected function tearDown(): void
-    {
-        $this->instance->setValue(null, $this->original);
-    }
 
     private function mockUpdates(int $count, array $affectedRows = [1]): void
     {
@@ -42,9 +25,7 @@ final class UpdateBaselineTest extends TestCase
             });
         $client->method('getLastAffectRows')->willReturnCallback(static function () use (&$affected): int { return $affected; });
         $client->method('getLastInsertId')->willReturn(0);
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $this->instance->setValue(null, $db);
+        $this->useEntityConnection($client);
     }
 
     public function testUpdatingBackToOriginalValueExecutesAnotherUpdate(): void

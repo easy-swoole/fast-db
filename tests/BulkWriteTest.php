@@ -20,16 +20,13 @@ use InvalidArgumentException;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
 use Throwable;
 
-final class BulkWriteTest extends TestCase
+final class BulkWriteTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $originalInstance = null;
     private FastDb $db;
     private BulkWriteFixtureConnection $connection;
     private array $events = [];
@@ -39,21 +36,17 @@ final class BulkWriteTest extends TestCase
         if (!extension_loaded('pdo_sqlite')) { $this->markTestSkipped('SQLite executes write SQL without MySQL writes.'); }
         BulkWriteFixtureRecord::resetCounters();
         $this->connection = $this->newConnection('default');
-        $this->db = new FastDb();
+        $this->db = FastDb::getInstance();
         $this->registerConnections(['default' => $this->connection]);
         $this->db->setOnQuery(function (QueryResult $result): void { $this->events[] = $result; });
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->originalInstance = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
     }
 
     protected function tearDown(): void
     {
-        if ($this->singleton === null) { return; }
-        if ($this->connection->database->inTransaction()) { $this->connection->database->rollBack(); }
-        $this->db->setOnQuery(static function (): void {});
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->originalInstance);
+        if (isset($this->connection) && $this->connection->database->inTransaction()) {
+            $this->connection->database->rollBack();
+        }
+        parent::tearDown();
     }
 
     private function newConnection(string $name): BulkWriteFixtureConnection

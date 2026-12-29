@@ -17,14 +17,10 @@ use EasySwoole\Mysqli\QueryBuilder;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class ChangesTest extends TestCase
+final class ChangesTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $previous;
     private FastDb $db;
     private ChangesConnection $connection;
 
@@ -36,21 +32,8 @@ final class ChangesTest extends TestCase
         $pdo->exec("INSERT INTO changes_records VALUES ('record-a','old',1,'[1]','[1]','{\"city\":\"old\"}')");
         $this->connection = new ChangesConnection($pdo);
         $this->connection->connectionName = 'default';
-        $this->db = new FastDb();
-        (new ReflectionProperty(FastDb::class,'currentConnection'))->setValue($this->db,
-            [Coroutine::getCid()=>['default'=>$this->connection]]);
-        $this->singleton = new ReflectionProperty(FastDb::class,'instance');
-        $this->previous = $this->singleton->getValue();
-        $this->singleton->setValue(null,$this->db);
+        $this->db = $this->useEntityConnection($this->connection);
         ChangesRecord::$updates = 0;
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->singleton === null) { return; }
-        $this->db->setOnQuery(null);
-        (new ReflectionProperty(FastDb::class,'currentConnection'))->setValue($this->db,[]);
-        $this->singleton->setValue(null,$this->previous);
     }
 
     private function record(): ChangesRecord

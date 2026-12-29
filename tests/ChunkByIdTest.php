@@ -16,20 +16,14 @@ use EasySwoole\FastDb\Mysql\QueryResult;
 use EasySwoole\Mysqli\Config;
 use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
-use LogicException;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
 use RuntimeException;
-use Swoole\Coroutine;
 
-final class ChunkByIdTest extends TestCase
+final class ChunkByIdTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $originalInstance = null;
     private FastDb $db;
     private KeysetChunkSqliteConnection $connection;
     private array $events = [];
@@ -44,21 +38,8 @@ final class ChunkByIdTest extends TestCase
         )');
         $this->connection = new KeysetChunkSqliteConnection($database);
         $this->connection->connectionName = 'default';
-        $this->db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db,
-            [Coroutine::getCid() => ['default' => $this->connection]]);
+        $this->db = $this->useEntityConnection($this->connection);
         $this->db->setOnQuery(function (QueryResult $result): void { $this->events[] = $result; });
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->originalInstance = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->singleton === null) { return; }
-        $this->db->setOnQuery(static function (): void {});
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->originalInstance);
     }
 
     private function seed(int $count): void
@@ -78,7 +59,7 @@ final class ChunkByIdTest extends TestCase
         $this->assertNull($entity->queryLimit()->getHideFields());
         $builder = $entity->queryLimit()->__getQueryBuilder()->get($entity->tableName());
         $this->assertSame([], $builder->getLastBindParams());
-        $this->assertSame([], $builder->getLastQueryOptions());
+        $this->assertNull($builder->getTotalCountBuilder());
         $this->assertStringNotContainsString('WHERE', $builder->getLastPrepareQuery());
         $this->assertStringNotContainsString('ORDER BY', $builder->getLastPrepareQuery());
         $this->assertStringNotContainsString('LIMIT', $builder->getLastPrepareQuery());
@@ -106,12 +87,26 @@ final class ChunkByIdTest extends TestCase
         $this->assertCount(3, $this->pages());
         $this->assertCount(3, $entityEvents);
         $this->assertCount(8, $this->events); // 读取三页数据，并执行五次实体更新。
-        foreach ($this->pages() as $page) {
-            $this->assertStringNotContainsString('SQL_CALC_FOUND_ROWS', $page['sql']);
-            $this->assertNotContains('SQL_CALC_FOUND_ROWS', $page['options']);
-        }
-        $this->assertSame([], $this->connection->rawQueries);
         $this->assertClean($owner);
+    }
+
+    public function testExplicitCountUsesTheCurrentPageCursorAndOnlyNotifiesTheGlobalObserver(): void
+    {
+        $this->seed(3);
+        $owner = new KeysetChunkRecord();
+        $owner->queryLimit()->where('status', 0)->limit(1, true);
+        $entityEvents = [];
+        $owner->setOnQuery(static function (QueryResult $result) use (&$entityEvents): void {
+            $entityEvents[] = $result;
+        });
+
+        $this->assertSame(3, $owner->chunkById(static function (): void {}, 2));
+        $this->assertCount(4, $this->events);
+        $this->assertSame([$this->events[0], $this->events[2]], $entityEvents);
+        $this->assertSame(['aggregate' => 3], $this->events[1]->getResultOne());
+        $this->assertSame(['aggregate' => 1], $this->events[3]->getResultOne());
+        $this->assertSame([0], $this->events[1]->getLastBindParams());
+        $this->assertSame([0, 2], $this->events[3]->getLastBindParams());
     }
 
     public function testOwnerChangesDoNotReapplyQueryLimitWhileAdvancingTheTemplate(): void
@@ -415,22 +410,16 @@ class KeysetChunkNoPrimaryRecord extends KeysetChunkRecord
 class KeysetChunkSqliteConnection extends Connection
 {
     public array $queries = [];
-    public array $rawQueries = [];
     public function __construct(public PDO $database) { parent::__construct(new Config()); }
     public function query(QueryBuilder $builder, ?float $timeout = null): bool|array
     {
         $sql = $builder->getLastPrepareQuery();
         $parameters = $builder->getLastBindParams();
-        $this->queries[] = ['sql' => $sql, 'parameters' => $parameters, 'options' => $builder->getLastQueryOptions()];
+        $this->queries[] = ['sql' => $sql, 'parameters' => $parameters];
         $statement = $this->database->prepare($sql);
         $statement->execute($parameters);
         $this->lastAffectRows = $statement->rowCount(); $this->lastInsertId = 0;
         return $statement->columnCount() > 0 ? $statement->fetchAll(PDO::FETCH_ASSOC) : true;
-    }
-    public function rawQuery(string $query, ?float $timeout = null): bool|array
-    {
-        $this->rawQueries[] = $query;
-        throw new LogicException('Unexpected raw SQL while traversing keyset pages: ' . $query);
     }
 }
 

@@ -4,7 +4,7 @@
 
 FastDb 是面向 Swoole 协程环境的 MySQL 数据访问库，组合连接池、SQL 构建器和基于 PHP Attributes 的实体映射。可以在 EasySwoole 框架内使用，也可以独立使用。
 
-本文面向 `3.x` 分支，使用 `easyswoole/mysqli` ^5.1 和 `easyswoole/pool` 3.x。实体 API 位于 `AbstractEntity`，数据库与连接管理位于 `FastDb`，SQL 构建能力由 `easyswoole/mysqli` 提供。
+本文面向 `3.x` 分支，使用 `easyswoole/mysqli` ^5.2.1 和 `easyswoole/pool` 3.x。实体 API 位于 `AbstractEntity`，数据库与连接管理位于 `FastDb`，SQL 构建能力由 `easyswoole/mysqli` 提供。
 
 ## 内部执行与实体状态
 
@@ -48,7 +48,7 @@ $reportingDb = ReportingDb::getInstance();
 
 `Connection::isInTransaction(): bool` 直接读取底层协议的事务状态；`FastDb::isInTransaction()` 转发到当前或指定连接，不另外保存事务布尔副本。实体 `update()` 在查询正常返回且影响行数大于零后接受字段比较基准。后续事务回滚不会恢复模型属性或比较基准，需要由业务重新加载、重建对象或显式修改字段后再保存。
 
-列表查询和两种分块共用结果组装流程。开启总数时，实体在主查询及其回调正常返回后，用同一连接执行 `FOUND_ROWS()`，然后转换实体并预加载关联。每条 SQL 各自记录结果并通知回调。
+列表查询和两种分块共用结果组装流程。开启总数统计时，先执行主查询及其回调，再用同一连接执行独立的 `COUNT`，最后回填实体并预加载关联。
 
 `insert()` 使用 `fields()` 作为本次写入白名单。插入结束后，只保留用于输出的 `hideFields()`。插入后如需用白名单限制 `toArray()` 或 JSON 输出，请重新设置 `fields()`。
 
@@ -560,7 +560,15 @@ $currentSize = count($page); // 本页返回的数量。
 
 `page($page, $withTotalCount = false, $pageSize = 10)` 从第 1 页开始，偏移量为 `($page - 1) * $pageSize`。`limit($num, $withTotalCount = false)` 只限制数量，不设置偏移量。每次调用都会设置本次查询是否统计总数，传 `false` 或省略该参数会关闭此前开启的统计。
 
-开启总数统计后，实体列表用 `SQL_CALC_FOUND_ROWS` 查询当前页。主查询及其回调正常返回后，列表立即在同一个会话执行 `SELECT FOUND_ROWS()`，再回填实体、预加载关联并通过 `ListResult::totalCount()` 返回总数。即使当前页为空，也会读取总数。
+开启统计后，mysqli 同时构建当前页查询和独立的 `COUNT`。统计保留筛选条件、JOIN 和子查询，去掉最外层的排序、排序参数和分页限制。使用 `GROUP BY` 和 `HAVING` 时统计筛选后剩余的组数，使用 `DISTINCT` 时统计去重后的行数。
+
+JOIN 分页按连接后的结果行计数。统计查询使用派生表，MySQL 要求其中的列名唯一。两张表都有 `id` 时，请显式选列并指定不同的结果列名，例如 `fields(['users.id', 'orders.id AS order_id'], true)`。使用 `fields(['*'])` 可能导致主查询成功，统计查询却报 `Duplicate column name`。
+
+即使当前页为空也会执行统计。页码超出范围时，`totalCount()` 仍返回全部匹配行数。没有匹配记录时返回 `0`，未开启统计时返回 `null`。
+
+两条 SQL 使用同一连接，但并发写入可能导致两次读取看到不同的数据。需要同一快照时，由业务在合适的事务隔离级别下执行分页查询，例如在 InnoDB 的 `REPEATABLE READ` 事务中使用普通非锁定读取。
+
+统计查询会移除最外层的行锁。使用 `FOR UPDATE SKIP LOCKED` 领取任务时，主查询会跳过其他事务已锁定的行，`COUNT` 仍可能计入这些行。请以本次实际返回的记录为准，不能用 `totalCount()` 判断当前可领取的任务数。
 
 ```php
 use EasySwoole\FastDb\Beans\Page;
@@ -586,7 +594,7 @@ $entity->chunk(function (User $user): void {
 }, 100);
 ```
 
-`chunk($callback, $chunkSize = 10)` 按 OFFSET 分页读取，每次回调接收一条记录，不是一个数组块。各页沿用入口处从发起实体取得的查询配置，并使用首个查询的表和连接。回调可以另选连接执行自己的查询，之后的分页仍使用首个查询的数据源。请提供稳定排序；遍历中删除记录或修改筛选条件可能改变后续页的偏移，不适合需要稳定游标的迁移任务。 `chunk()` 不主动请求总数统计，按原始页条数判断是否继续；调用前显式开启的总数统计选项仍保留。
+`chunk($callback, $chunkSize = 10)` 按 OFFSET 分页读取，每次回调接收一条记录，不是一个数组块。各页沿用入口处从发起实体取得的查询配置，并使用首个查询的表和连接。回调可以另选连接执行自己的查询，之后的分页仍使用首个查询的数据源。请提供稳定排序；遍历中删除记录或修改筛选条件可能改变后续页的偏移，不适合需要稳定游标的迁移任务。`chunk()` 按原始页条数判断是否继续，默认不统计总数。调用前显式开启统计时，每页额外执行一次 `COUNT`。
 
 `$chunkSize` 必须大于 0。回调返回严格的 `false` 时立即停止，不再交付本批剩余记录或查询后续批次；没有返回值或返回其他值时继续。`chunk()` 本身不返回累计处理条数。
 
@@ -628,7 +636,7 @@ $entity->chunkById($processUser, chunkSize: 100, column: 'users.id');
 
 `hideFields()` 可以隐藏游标列，方法从只读查询结果取得末行游标和页大小，再转换实体或隐藏输出字段。隐藏游标或修改分块回调收到的实体都不会改变翻页位置。返回实体后持续隐藏字段仍沿用 `persistFieldLimit()` 的规则。调用者负责选中符合约定的游标列，并保证其稳定、唯一且非 NULL；组件不逐行扫描校验游标。不要在数据库中修改用于本次遍历的游标列。
 
-查询结果必须具有唯一游标；使用 JOIN 时，也要保证连接结果中该列不重复。额外的查询选项沿用调用方配置；显式开启总数统计时，每页的主查询通知全局和实体查询回调，总数查询只通知全局查询回调。复杂分组、联合或关联查询是否符合游标遍历语义，由调用者保证。需要限制扫描范围时，可预先增加游标上界；方法本身不提供跨页的一致性快照。
+查询结果必须具有唯一游标；使用 JOIN 时，也要保证连接结果中该列不重复。显式开启统计时，每页的 `COUNT` 包含该页的游标条件，统计的是当前游标之后仍匹配的行数。复杂分组、联合或关联查询是否符合游标遍历语义，由调用者保证。需要限制扫描范围时，可预先增加游标上界；方法本身不提供跨页的一致性快照。
 
 ### 计数和聚合
 
@@ -2047,7 +2055,30 @@ Connection 的 `getLastAffectRows()` / `getLastInsertId()` 始终表示最后一
 
 影响行数和自增 ID 类型为 `int|string|null`，超大无符号值保留为字符串，未查询或查询失败时为 null。影响行数与自增 ID 在查询成功后、日志回调执行前记录为快照，不会被后续 SQL 覆盖。`query()` 和 `rawQuery()` 的可选 `$timeout` 控制本次查询超时。
 
-直接使用 `FastDb::query()` 执行带 `SQL_CALC_FOUND_ROWS` 的查询时，如需总数，应紧接着调用 `rawQuery()` 执行 `SELECT FOUND_ROWS()`，并把主查询的 `getConnectionName()` 传给 `connection:`。实体分页入口会执行这一步，总数通过 `ListResult::totalCount()` 读取。
+### 直接用 QueryBuilder 分页
+
+`FastDb::query()` 只执行传入的语句。使用 `withTotalCount()` 时，可在 `get()` 前用 `isWithTotalCount()` 查看开关。构建成功后开关重置，此时用 `getTotalCountBuilder()` 取得本次生成的统计查询。未开启统计时该方法返回 `null`。
+
+```php
+$db = FastDb::getInstance();
+$query = (new QueryBuilder())
+    ->where('status', 1)
+    ->orderBy('id', 'ASC')
+    ->limit(20, 20)
+    ->withTotalCount()
+    ->get('users', null, ['id', 'name']);
+$counter = $query->getTotalCountBuilder();
+$result = $db->query($query);
+$total = null;
+if ($counter !== null) {
+    $count = $db->query($counter, connection: $result->getConnectionName());
+    $total = (int) $count->getResultOne()['aggregate'];
+}
+```
+
+实体列表会自动完成上述步骤，直接读取 `ListResult::totalCount()` 即可。
+
+### 查询耗时
 
 `getDuration()` 只记录驱动执行阶段，排除 SQL 构建、获取连接、池连接淘汰和查询观察回调。
 
@@ -2206,7 +2237,9 @@ $db->configureQueryStack(false, maxStackSize: 2); // 停止追加，保持相同
 | `exception` | SQL 执行异常，或连接获取事件中实际向外抛出的借用异常；成功时为 null |
 | `startTime` / `endTime` | 记录的起止 Unix 时间戳，用于日志定位；耗时字段使用单调时钟 |
 
-主查询与 `SELECT FOUND_ROWS() as count` 各有一条 trace，各自触发全局 `onQuery`。FastDb 对每条 SQL 先记录 trace，再通知回调。主查询或其回调抛异常时，列表停止执行，总数 SQL 不会发出。总数 SQL 的回调抛异常时，异常直接传播，已记录的 trace 保留。查询栈和查询结果共享同一份 SQL 快照。
+分页主查询和 `COUNT` 各自走预处理、记录 trace 并触发全局 `onQuery`。实体的 `onQuery` 接收主查询和后续实际执行的关联预加载查询，跳过 `COUNT`。例如分页时预加载一个关联，若只需一条关联 SQL，全局回调依次收到主查询、统计查询、关联查询，实体回调依次收到主查询、关联查询。
+
+每条 SQL 的占位符和参数可通过 `getLastPrepareQuery()` 和 `getLastBindParams()` 查看。主查询或其回调抛出异常时，不再执行统计。统计或其回调失败时，异常直接传播，不再回填实体或预加载关联。每条 SQL 的 trace 在通知回调前记录，与查询结果共享同一份 SQL 快照。
 
 普通 SQL 记录的异常来自该 SQL 执行结果，不把 SQL 成功后日志回调再抛出的错误改记为 SQL 失败。获取连接失败时，栈中的 `exception` 则保留实际向调用方抛出的那个异常。
 

@@ -17,27 +17,18 @@ use EasySwoole\FastDb\Internal\RelationPlan;
 use EasySwoole\FastDb\Mysql\QueryResult;
 use EasySwoole\Mysqli\QueryBuilder;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use WeakReference;
 
-final class RelationPreloadCacheTest extends TestCase
+final class RelationPreloadCacheTest extends EntityTestCase
 {
-    private mixed $previousDb;
     private FastDb $db;
     private int $queries = 0;
     private int $resets = 0;
 
     protected function setUp(): void
     {
-        $singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->previousDb = $singleton->getValue();
-        $this->db = new FastDb(); $singleton->setValue(null, $this->db);
-    }
-
-    protected function tearDown(): void
-    {
-        (new ReflectionProperty(FastDb::class, 'instance'))->setValue(null, $this->previousDb);
+        $this->db = FastDb::getInstance();
     }
 
     public function testExplicitOneAndManyRemainReadableWithLazyCachingDisabled(): void

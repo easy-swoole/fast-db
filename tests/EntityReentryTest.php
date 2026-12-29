@@ -16,16 +16,13 @@ use LogicException;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
 use WeakReference;
 
-final class EntityReentryTest extends TestCase
+final class EntityReentryTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $originalInstance = null;
     private FastDb $db;
     private EntityReentrySqliteConnection $connection;
 
@@ -36,20 +33,16 @@ final class EntityReentryTest extends TestCase
         $database->exec('CREATE TABLE entity_reentry (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, secret TEXT)');
         $database->exec("INSERT INTO entity_reentry VALUES (1, 0, 0, 'private')");
         $this->connection = new EntityReentrySqliteConnection($database);
-        $this->db = new FastDb();
+        $this->db = FastDb::getInstance();
         $this->bindConnection($this->connection);
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->originalInstance = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
     }
 
     protected function tearDown(): void
     {
-        if ($this->singleton === null) { return; }
-        if ($this->connection->database->inTransaction()) { $this->connection->database->rollBack(); }
-        $this->db->setOnQuery(static function (): void {});
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->originalInstance);
+        if (isset($this->connection) && $this->connection->database->inTransaction()) {
+            $this->connection->database->rollBack();
+        }
+        parent::tearDown();
     }
 
     private function bindConnection(Connection $connection): void

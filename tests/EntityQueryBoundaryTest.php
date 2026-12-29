@@ -10,26 +10,18 @@ use EasySwoole\FastDb\Attributes\Property;
 use EasySwoole\FastDb\Attributes\Relate;
 use EasySwoole\FastDb\Attributes\RelationType;
 use EasySwoole\FastDb\Exception\RuntimeError;
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\ConvertedKey;
 use EasySwoole\Mysqli\Config;
 use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
-use LogicException;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class EntityQueryBoundaryTest extends TestCase
+final class EntityQueryBoundaryTest extends EntityTestCase
 {
-    private FastDb $db;
     private QueryBoundaryConnection $client;
-    private ReflectionProperty $singleton;
-    private mixed $previous;
 
     protected function setUp(): void
     {
@@ -38,20 +30,7 @@ final class EntityQueryBoundaryTest extends TestCase
         $pdo->exec('CREATE TABLE query_boundary (id TEXT PRIMARY KEY, value REAL, `order` INTEGER, grp INTEGER)');
         $pdo->exec("INSERT INTO query_boundary VALUES ('is_object',1.5,4,1),('trim',2.5,6,1),('other',NULL,8,2)");
         $this->client = new QueryBoundaryConnection($pdo);
-        $this->db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db,
-            [Coroutine::getCid() => ['default' => $this->client]]);
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->previous = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
-    }
-
-    protected function tearDown(): void
-    {
-        if (!isset($this->singleton)) { return; }
-        $this->db->setOnQuery(static function (): void {});
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->previous);
+        $this->useEntityConnection($this->client);
     }
 
     public function testFunctionNamesAreKeysAndCannotExpandTheWriteScope(): void
@@ -421,7 +400,41 @@ final class EntityQueryBoundaryTest extends TestCase
         $this->assertCount(2, $list);
         $this->assertNull($list->totalCount());
         $this->assertStringEndsWith('LIMIT 2', $this->client->queries[1]['sql']);
-        $this->assertSame(0, $this->client->countQueries);
+        $this->assertCount(2, $this->client->queries);
+    }
+
+    public function testEmptyPageStillCountsMatchesWithoutOrderBindings(): void
+    {
+        $entity = new QueryBoundaryRecord();
+        $entity->queryLimit()->where('grp', 1)->page(3, true, 1)
+            ->func(static fn (QueryBuilder $query) => $query->orderByRaw('CASE WHEN id = ? THEN 0 ELSE 1 END', ['trim']));
+        $page = $entity->all();
+
+        $this->assertSame([], $page->list());
+        $this->assertSame(2, $page->totalCount());
+        $this->assertSame([[1, 'trim'], [1]], array_column($this->client->queries, 'parameters'));
+        $this->assertStringNotContainsString('ORDER BY', $this->client->queries[1]['sql']);
+
+        $entity->queryLimit()->where('grp', 99)->limit(1, true);
+        $this->assertSame(0, $entity->all()->totalCount());
+    }
+
+    public function testCountKeepsJoinedSubqueryAndCountsGroupsBeforePaging(): void
+    {
+        $groups = QueryBuilder::subQuery('selected')->where('order', 4, '>=')
+            ->groupBy('grp')->get('query_boundary', null, ['grp']);
+        $entity = new QueryBoundaryRecord();
+        $entity->queryLimit()->fields(['query_boundary.grp'], true)->page(1, true, 1)
+            ->func(static function (QueryBuilder $query) use ($groups): void {
+                $query->join($groups, 'selected.grp = query_boundary.grp', 'INNER')
+                    ->where('query_boundary.order', 9, '<')->groupBy('query_boundary.grp')
+                    ->having('query_boundary.grp', 1, '>=')->orderBy('query_boundary.grp', 'ASC');
+            });
+        $page = $entity->all();
+
+        $this->assertSame([['grp' => 1]], $page->list());
+        $this->assertSame(2, $page->totalCount());
+        $this->assertSame([[4, 9, 1], [4, 9, 1]], array_column($this->client->queries, 'parameters'));
     }
 
     public function testEntityListGetsTotalOnlyWhenRequested(): void
@@ -431,11 +444,12 @@ final class EntityQueryBoundaryTest extends TestCase
         $list = $entity->all();
         $this->assertSame(3, $list->totalCount());
         $this->assertCount(1, $list);
-        $this->assertSame(1, $this->client->countQueries);
+        $this->assertCount(2, $this->client->queries);
+        $this->assertStringStartsWith('SELECT COUNT(*)', $this->client->queries[1]['sql']);
 
         $entity->queryLimit()->limit(1);
         $this->assertNull($entity->all()->totalCount());
-        $this->assertSame(1, $this->client->countQueries);
+        $this->assertCount(3, $this->client->queries);
     }
 }
 
@@ -450,32 +464,18 @@ class QueryBoundaryRecord extends AbstractEntity
     public function tableName(): string { return 'query_boundary'; }
 }
 
-/** 执行实际 SQLite SQL，仅模拟 SQLite 不提供的 FOUND_ROWS() 结果。 */
 class QueryBoundaryConnection extends Connection
 {
     public array $queries = [];
-    public int $countQueries = 0;
-    private int $foundRows = 0;
     public function __construct(public PDO $database) { parent::__construct(new Config()); $this->connectionName = 'default'; }
     public function query(QueryBuilder $builder, ?float $timeout = null): bool|array
     {
-        $sql = str_replace('SQL_CALC_FOUND_ROWS ', '', $builder->getLastPrepareQuery());
+        $sql = $builder->getLastPrepareQuery();
         $parameters = $builder->getLastBindParams();
         $this->queries[] = ['sql' => $sql, 'parameters' => $parameters];
-        if (in_array('SQL_CALC_FOUND_ROWS', $builder->getLastQueryOptions(), true)) {
-            $all = $this->database->prepare(preg_replace('/\sLIMIT\s+\d+(?:\s*,\s*\d+)?\s*$/i', '', $sql));
-            $all->execute($parameters);
-            $this->foundRows = count($all->fetchAll(PDO::FETCH_ASSOC));
-        }
         $statement = $this->database->prepare($sql); $statement->execute($parameters);
         $this->lastAffectRows = $statement->rowCount(); $this->lastInsertId = 0;
         return $statement->columnCount() > 0 ? $statement->fetchAll(PDO::FETCH_ASSOC) : true;
-    }
-    public function rawQuery(string $sql, ?float $timeout = null): bool|array
-    {
-        if ($sql !== 'SELECT FOUND_ROWS() as count') { throw new LogicException('Unexpected raw SQL'); }
-        $this->countQueries++;
-        return [['count' => $this->foundRows]];
     }
 }
 

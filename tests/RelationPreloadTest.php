@@ -22,16 +22,13 @@ use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionException;
 use ReflectionProperty;
 use Swoole\Coroutine;
 use WeakReference;
 
-final class RelationPreloadTest extends TestCase
+final class RelationPreloadTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $originalInstance = null;
     private FastDb $db;
     private PreloadFixtureConnection $connection;
     private array $events = [];
@@ -48,21 +45,8 @@ final class RelationPreloadTest extends TestCase
         $database->exec("INSERT INTO preload_profiles VALUES (21,1,'profile-1'),(23,3,'profile-3')");
         $this->connection = new PreloadFixtureConnection($database);
         $this->connection->connectionName = 'default';
-        $this->db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db,
-            [Coroutine::getCid() => ['default' => $this->connection]]);
+        $this->db = $this->useEntityConnection($this->connection);
         $this->db->setOnQuery(function (QueryResult $result): void { $this->events[] = $result; });
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->originalInstance = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->singleton === null) { return; }
-        $this->db->setOnQuery(null);
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->originalInstance);
     }
 
     private function parents(array|string $relations): array
@@ -75,6 +59,20 @@ final class RelationPreloadTest extends TestCase
     private function childIds(PreloadFixtureParent $parent): array
     {
         return array_map(static fn(PreloadFixtureChild $child): int => $child->id, $parent->children()->list());
+    }
+
+    public function testParentCountRunsBeforePreloadingOnlyTheCurrentPage(): void
+    {
+        $owner = new PreloadFixtureParent();
+        $owner->queryLimit()->orderBy('id', 'ASC')->page(2, true, 1)->withRelations('children');
+        $page = $owner->all();
+
+        $this->assertSame(3, $page->totalCount());
+        $this->assertSame([13], $this->childIds($page->first()));
+        $this->assertCount(3, $this->connection->queries);
+        $this->assertStringContainsString('LIMIT 1, 1', $this->connection->queries[0]['sql']);
+        $this->assertStringStartsWith('SELECT COUNT(*)', $this->connection->queries[1]['sql']);
+        $this->assertStringContainsString('preload_children', $this->connection->queries[2]['sql']);
     }
 
     public static function scopedOutputModes(): array

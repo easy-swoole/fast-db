@@ -8,16 +8,12 @@ use Closure;
 use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
 use EasySwoole\FastDb\Attributes\PrimaryKey;
 use EasySwoole\FastDb\Attributes\Property;
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class ConditionLimitTest extends TestCase
+final class ConditionLimitTest extends EntityTestCase
 {
     public static function conditions(): iterable
     {
@@ -58,21 +54,11 @@ final class ConditionLimitTest extends TestCase
                 $this->assertStringContainsString($condition, $query->getLastPrepareQuery());
                 return $write ? true : [];
             });
-        $db = new FastDb();
-        $current = new ReflectionProperty(FastDb::class, 'currentConnection');
-        $current->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $singleton->getValue();
-        $singleton->setValue(null, $db);
-        try {
-            $result = $operation === 'fastUpdate'
-                ? ConditionRecord::fastUpdate($limit, ['value' => 99])
-                : ConditionRecord::$operation($limit);
-            $this->assertSame($write ? 1 : ($operation === 'findRecord' ? null : []), $result);
-        } finally {
-            $current->setValue($db, []);
-            $singleton->setValue(null, $original);
-        }
+        $this->useEntityConnection($client);
+        $result = $operation === 'fastUpdate'
+            ? ConditionRecord::fastUpdate($limit, ['value' => 99])
+            : ConditionRecord::$operation($limit);
+        $this->assertSame($write ? 1 : ($operation === 'findRecord' ? null : []), $result);
     }
 
     public function testArrayWithCallableShapeIsRejectedAsAnInvalidCondition(): void

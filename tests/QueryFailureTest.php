@@ -12,12 +12,11 @@ use EasySwoole\FastDb\Tests\Model\User;
 use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
 
-final class QueryFailureTest extends TestCase
+final class QueryFailureTest extends EntityTestCase
 {
     public function testUnassignedResultIsSafeToRead(): void
     {
@@ -76,32 +75,23 @@ final class QueryFailureTest extends TestCase
         $observerFailure = new RuntimeException('entity logger failure');
         $client = $this->createStub(Connection::class);
         $client->method('query')->willThrowException($failure);
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))
-            ->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
+        $this->useEntityConnection($client);
         $called = false;
+        $user = new User();
+        $user->setOnQuery(function (QueryResult $result) use (&$called, $failure, $observerFailure): void {
+            $called = true;
+            $this->assertNull($result->getResult());
+            $this->assertSame($failure, $result->getException());
+            $this->assertNotNull($result->getLastPrepareQuery());
+            throw $observerFailure;
+        });
         try {
-            $user = new User();
-            $user->setOnQuery(function (QueryResult $result) use (&$called, $failure, $observerFailure): void {
-                $called = true;
-                $this->assertNull($result->getResult());
-                $this->assertSame($failure, $result->getException());
-                $this->assertNotNull($result->getLastPrepareQuery());
-                throw $observerFailure;
-            });
-            try {
-                $user->all();
-                $this->fail('Expected observer exception');
-            } catch (RuntimeException $exception) {
-                $this->assertSame($observerFailure, $exception);
-            }
-            $this->assertTrue($called);
-        } finally {
-            $instance->setValue(null, $original);
+            $user->all();
+            $this->fail('Expected observer exception');
+        } catch (RuntimeException $exception) {
+            $this->assertSame($observerFailure, $exception);
         }
+        $this->assertTrue($called);
     }
 
     public function testSuccessfulQueryStillPropagatesCallbackFailure(): void

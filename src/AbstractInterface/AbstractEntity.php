@@ -599,18 +599,18 @@ abstract class AbstractEntity implements JsonSerializable
         if ($selectForUpdate) { $query->selectForUpdate(); }
         $tableName ??= $this->tableName();
         $query->get($tableName, null, $fields['fields'] ?? null);
+        $counter = $query->getTotalCountBuilder();
         $relations = $selection->getRelations();
         $hideFields = $selection->getHideFields() ?? [];
         $persistFieldLimit = !$returnAsArray && $selection->isPersistFieldLimit();
-        $withTotalCount = in_array('SQL_CALC_FOUND_ROWS', $query->getLastQueryOptions(), true);
         $db = FastDb::getInstance();
         $result = $db->query($query, onQuery: $this->onQuery, connection: $connectionName);
         $parentQueryConnection = $result->getConnectionName();
         $total = null;
-        if ($withTotalCount) {
-            // FOUND_ROWS() 读取当前会话的统计，在回填实体和查询关联前执行。
-            $count = $db->rawQuery('SELECT FOUND_ROWS() as count', connection: $parentQueryConnection);
-            $total = (int) $count->getResultOne()['count'];
+        if ($counter !== null) {
+            // 主查询回调可能切库，统计仍使用主查询的连接和事务。
+            $count = $db->query($counter, connection: $parentQueryConnection);
+            $total = (int) $count->getResultOne()['aggregate'];
         }
         $rows = $result->getResult();
         // 翻页依据在回填前从原始行读取，字段隐藏和实体转换只影响交付的数据。

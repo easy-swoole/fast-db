@@ -8,15 +8,11 @@ use EasySwoole\FastDb\AbstractInterface\AbstractEntity;
 use EasySwoole\FastDb\Convert\ConvertList;
 use EasySwoole\FastDb\Attributes\PrimaryKey;
 use EasySwoole\FastDb\Attributes\Property;
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\SexEnum;
 use EasySwoole\Mysqli\QueryBuilder;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class NullableConvertTest extends TestCase
+final class NullableConvertTest extends EntityTestCase
 {
     public function testEnumDefaultsPreserveTheirCases(): void
     {
@@ -59,37 +55,21 @@ final class NullableConvertTest extends TestCase
                 $this->assertNull($params[0]);
                 return true;
             }))->willReturn(true);
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db, [Coroutine::getCid() => ['default' => $connection]]);
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
-        try {
-            $entity = new NullableConvertEntity(['id' => 1, 'tags' => '[1]']);
-            $entity->setData(['tags' => null]);
-            $this->assertTrue($entity->update());
-        } finally {
-            $instance->setValue(null, $original);
-        }
+        $this->useEntityConnection($connection);
+        $entity = new NullableConvertEntity(['id' => 1, 'tags' => '[1]']);
+        $entity->setData(['tags' => null]);
+        $this->assertTrue($entity->update());
     }
 
     public function testMergeCompareAcceptsNullAsUnchangedBaseline(): void
     {
         $connection = $this->getMockBuilder(Connection::class)->disableOriginalConstructor()->onlyMethods(['query'])->getMock();
         $connection->expects($this->never())->method('query');
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db, [Coroutine::getCid() => ['default' => $connection]]);
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
-        try {
-            $entity = new NullableConvertEntity(['id' => 1, 'tags' => '[1]']);
-            $entity->setData(['tags' => null], true);
-            $this->assertNull($entity->tags);
-            $this->assertTrue($entity->update());
-        } finally {
-            $instance->setValue(null, $original);
-        }
+        $this->useEntityConnection($connection);
+        $entity = new NullableConvertEntity(['id' => 1, 'tags' => '[1]']);
+        $entity->setData(['tags' => null], true);
+        $this->assertNull($entity->tags);
+        $this->assertTrue($entity->update());
     }
 
     public function testNonNullableValueStillUsesConverter(): void

@@ -9,13 +9,9 @@ use EasySwoole\FastDb\Convert\ConvertList;
 use EasySwoole\FastDb\Attributes\PrimaryKey;
 use EasySwoole\FastDb\Attributes\Property;
 use EasySwoole\FastDb\Beans\ListResult;
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class ArrayReturnSemanticsTest extends TestCase
+final class ArrayReturnSemanticsTest extends EntityTestCase
 {
     private function all(array $rows, ?array $hidden = null): ListResult
     {
@@ -24,19 +20,11 @@ final class ArrayReturnSemanticsTest extends TestCase
         $client->method('getLastAffectRows')->willReturn(0);
         $client->method('getLastInsertId')->willReturn(0);
         $client->expects($this->once())->method('query')->willReturn($rows);
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $singleton->getValue();
-        $singleton->setValue(null, $db);
-        try {
-            $entity = new ArrayReturnRecord();
-            $entity->queryLimit()->returnAsArray();
-            if ($hidden !== null) { $entity->queryLimit()->hideFields($hidden); }
-            return $entity->all();
-        } finally {
-            $singleton->setValue(null, $original);
-        }
+        $this->useEntityConnection($client);
+        $entity = new ArrayReturnRecord();
+        $entity->queryLimit()->returnAsArray();
+        if ($hidden !== null) { $entity->queryLimit()->hideFields($hidden); }
+        return $entity->all();
     }
 
     public function testArrayResultPreservesTheDriverRowOrder(): void

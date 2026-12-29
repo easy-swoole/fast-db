@@ -29,7 +29,6 @@ use EasySwoole\Mysqli\Transaction\TransactionCompletionFlags;
 use EasySwoole\Pool\Exception\PoolEmpty;
 use JsonException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
@@ -40,20 +39,15 @@ use Throwable;
 use WeakReference;
 use mysqli;
 
-final class TransactionTest extends TestCase
+final class TransactionTest extends EntityTestCase
 {
     private FastDb $db;
     private mysqli $observer;
     private string $table;
-    private ReflectionProperty $instance;
-    private mixed $original;
 
     protected function setUp(): void
     {
-        $this->instance = new ReflectionProperty(FastDb::class, 'instance');
-        $this->original = $this->instance->getValue();
-        $this->db = (new FastDb())->addDb(new Config(MYSQL_CONFIG));
-        $this->instance->setValue(null, $this->db);
+        $this->db = FastDb::getInstance()->addDb(new Config(MYSQL_CONFIG));
         $this->observer = new mysqli(MYSQL_CONFIG['host'], MYSQL_CONFIG['user'], MYSQL_CONFIG['password'],
             MYSQL_CONFIG['database'], MYSQL_CONFIG['port']);
         $this->table = 'fastdb_tx_' . bin2hex(random_bytes(8));
@@ -71,7 +65,7 @@ final class TransactionTest extends TestCase
             $this->observer->query("DROP TABLE IF EXISTS `{$this->table}`");
             $this->observer->close();
         } finally {
-            $this->instance->setValue(null, $this->original);
+            parent::tearDown();
         }
     }
 
@@ -403,9 +397,12 @@ final class TransactionTest extends TestCase
         $this->observer->query("INSERT INTO `{$this->table}` VALUES (2,2,20),(3,3,30),(4,4,40),(5,5,50)");
         $pages = $totals = [];
         $this->db->setOnQuery(static function (QueryResult $result) use (&$pages, &$totals): void {
-            if ($result->getRawSql() === 'SELECT FOUND_ROWS() as count') { $totals[] = $result->getResultOne()['count']; }
             $sql = $result->getLastPrepareQuery();
-            if ($result->getRawSql() === null && $sql !== null && str_starts_with($sql, 'SELECT')) { $pages[] = $result; }
+            if (str_starts_with($sql, 'SELECT COUNT(*)')) {
+                $totals[] = $result->getResultOne()['aggregate'];
+            } elseif (str_starts_with($sql, 'SELECT')) {
+                $pages[] = $result;
+            }
         });
         $seen = $entityEvents = [];
         $this->db->transaction(function () use ($withTotal, &$seen, &$entityEvents): void {
@@ -914,7 +911,7 @@ final class TransactionTest extends TestCase
         $this->observer->query("INSERT INTO " . $this->table . " VALUES(2,0),(3,0)");
         $events = [];
         $this->db->setOnQuery(function (QueryResult $result) use (&$events): void {
-            $events[] = [$result->getRawSql(), $this->db->currentConnection()];
+            $events[] = [$result->getLastPrepareQuery(), $this->db->currentConnection()];
         });
         $entity = new TransactionEntity();
         $entity->queryLimit()->page(4, true, 1)->orderBy('id');
@@ -922,8 +919,8 @@ final class TransactionTest extends TestCase
         $this->assertCount(0, $list);
         $this->assertSame(3, $list->totalCount());
         $this->assertCount(2, $events);
-        $this->assertSame(null, $events[0][0]);
-        $this->assertSame('SELECT FOUND_ROWS() as count', $events[1][0]);
+        $this->assertStringContainsString('LIMIT 3, 1', $events[0][0]);
+        $this->assertStringStartsWith('SELECT COUNT(*)', $events[1][0]);
         $this->assertInstanceOf(Connection::class, $events[0][1]);
         $this->assertSame($events[0][1], $events[1][1]);
     }

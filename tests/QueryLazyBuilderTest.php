@@ -169,7 +169,8 @@ final class QueryLazyBuilderTest extends TestCase
             try {
                 $builder = $operation();
                 $builder->get('items');
-                return [$builder->getLastPrepareQuery(), $builder->getLastBindParams(), $builder->getLastQueryOptions()];
+                return [$builder->getLastPrepareQuery(), $builder->getLastBindParams(),
+                    $builder->getTotalCountBuilder()?->getLastPrepareQuery()];
             } catch (Throwable $error) {
                 return [$error::class];
             }

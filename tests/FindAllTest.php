@@ -4,16 +4,12 @@ declare(strict_types=1);
 
 namespace EasySwoole\FastDb\Tests;
 
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\User;
 use EasySwoole\Mysqli\QueryBuilder;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class FindAllTest extends TestCase
+final class FindAllTest extends EntityTestCase
 {
     #[DataProvider('primaryKeyQueries')]
     public function testPrimaryKeyQuery(?string $primaryKeys, string $expectedCondition): void
@@ -32,19 +28,9 @@ final class FindAllTest extends TestCase
                 }
                 return true;
             }))->willReturn([]);
-        $db = new FastDb();
-        $connections = new ReflectionProperty(FastDb::class, 'currentConnection');
-        $connections->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
+        $this->useEntityConnection($client);
 
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
-        try {
-            $this->assertSame([], User::findAll($primaryKeys, null, true));
-        } finally {
-            $connections->setValue($db, []);
-            $instance->setValue(null, $original);
-        }
+        $this->assertSame([], User::findAll($primaryKeys, null, true));
     }
 
     public function testExplicitTableSkipsModelConstructionExceptForReturnedEntities(): void
@@ -60,27 +46,17 @@ final class FindAllTest extends TestCase
                 return true;
             }))
             ->willReturnOnConsecutiveCalls(true, true, $rows, $rows);
-        $db = new FastDb();
-        $connections = new ReflectionProperty(FastDb::class, 'currentConnection');
-        $connections->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
+        $this->useEntityConnection($client);
         ExplicitTableUser::$constructed = 0;
-        try {
-            $this->assertSame(1, ExplicitTableUser::fastUpdate(1, ['name' => 'one'], tableName: 'explicit_users'));
-            $this->assertSame(1, ExplicitTableUser::fastDelete(2, tableName: 'explicit_users'));
-            $this->assertSame($rows, ExplicitTableUser::findAll('1', tableName: 'explicit_users', returnAsArray: true));
-            $this->assertSame(0, ExplicitTableUser::$constructed);
+        $this->assertSame(1, ExplicitTableUser::fastUpdate(1, ['name' => 'one'], tableName: 'explicit_users'));
+        $this->assertSame(1, ExplicitTableUser::fastDelete(2, tableName: 'explicit_users'));
+        $this->assertSame($rows, ExplicitTableUser::findAll('1', tableName: 'explicit_users', returnAsArray: true));
+        $this->assertSame(0, ExplicitTableUser::$constructed);
 
-            $user = ExplicitTableUser::findRecord(1, tableName: 'explicit_users');
-            $this->assertInstanceOf(ExplicitTableUser::class, $user);
-            $this->assertSame(1, $user->id);
-            $this->assertSame(1, ExplicitTableUser::$constructed);
-        } finally {
-            $connections->setValue($db, []);
-            $instance->setValue(null, $original);
-        }
+        $user = ExplicitTableUser::findRecord(1, tableName: 'explicit_users');
+        $this->assertInstanceOf(ExplicitTableUser::class, $user);
+        $this->assertSame(1, $user->id);
+        $this->assertSame(1, ExplicitTableUser::$constructed);
     }
 
     public static function primaryKeyQueries(): array

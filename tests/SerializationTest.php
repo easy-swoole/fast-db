@@ -4,48 +4,36 @@ declare(strict_types=1);
 
 namespace EasySwoole\FastDb\Tests;
 
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\User;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class SerializationTest extends TestCase
+final class SerializationTest extends EntityTestCase
 {
     public function testPaginatedListKeepsHiddenFieldsInJson(): void
     {
         $client = $this->getMockBuilder(Connection::class)->disableOriginalConstructor()
-            ->onlyMethods(['query', 'rawQuery', 'getLastAffectRows', 'getLastInsertId'])->getMock();
+            ->onlyMethods(['query', 'getLastAffectRows', 'getLastInsertId'])->getMock();
         $client->method('getLastAffectRows')->willReturn(0);
         $client->method('getLastInsertId')->willReturn(0);
-        $client->expects($this->once())->method('query')->willReturn([['id' => 1, 'name' => 'secret', 'email' => 'public@example.com']]);
-        $client->expects($this->once())->method('rawQuery')->with('SELECT FOUND_ROWS() as count')->willReturn([['count' => 1]]);
-        $db = new FastDb();
-        $connections = new ReflectionProperty(FastDb::class, 'currentConnection');
-        $connections->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
-        try {
-            $user = new User();
-            $user->queryLimit()->hideFields('name')->persistFieldLimit()
-                ->where('status', 0)->page(1, true, 10)->orderBy('id', 'DESC');
-            $result = $user->all();
-            for ($i = 0; $i < 2; $i++) {
-                $data = json_decode(json_encode([
-                    'list' => $result->list(),
-                    'total' => $result->totalCount(),
-                    'page' => 1,
-                    'pageSize' => 10,
-                ], JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
-                $this->assertArrayNotHasKey('name', $data['list'][0]);
-                $this->assertSame('public@example.com', $data['list'][0]['email']);
-                $this->assertSame(1, $data['total']);
-            }
-        } finally {
-            $connections->setValue($db, []);
-            $instance->setValue(null, $original);
+        $client->expects($this->exactly(2))->method('query')->willReturn(
+            [['id' => 1, 'name' => 'secret', 'email' => 'public@example.com']],
+            [['aggregate' => 1]]
+        );
+        $this->useEntityConnection($client);
+        $user = new User();
+        $user->queryLimit()->hideFields('name')->persistFieldLimit()
+            ->where('status', 0)->page(1, true, 10)->orderBy('id', 'DESC');
+        $result = $user->all();
+        for ($i = 0; $i < 2; $i++) {
+            $data = json_decode(json_encode([
+                'list' => $result->list(),
+                'total' => $result->totalCount(),
+                'page' => 1,
+                'pageSize' => 10,
+            ], JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+            $this->assertArrayNotHasKey('name', $data['list'][0]);
+            $this->assertSame('public@example.com', $data['list'][0]['email']);
+            $this->assertSame(1, $data['total']);
         }
     }
 

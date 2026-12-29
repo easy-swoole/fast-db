@@ -16,14 +16,12 @@ use EasySwoole\Mysqli\Client;
 use EasySwoole\Mysqli\QueryBuilder;
 use Generator;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
 
-final class BulkConnectionTest extends TestCase
+final class BulkConnectionTest extends EntityTestCase
 {
-    private mixed $previousDb;
     private FastDb $db;
     private array $clients = [];
     private array $writes = [];
@@ -31,8 +29,7 @@ final class BulkConnectionTest extends TestCase
 
     protected function setUp(): void
     {
-        $singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->previousDb = $singleton->getValue(); $this->db = new FastDb(); $singleton->setValue(null, $this->db);
+        $this->db = FastDb::getInstance();
         BulkPinnedRecord::$constructions = 0;
         foreach (['default', 'other'] as $name) {
             $client = $this->createStub(BulkPinnedConnection::class); $client->connectionName = $name;
@@ -54,8 +51,7 @@ final class BulkConnectionTest extends TestCase
     protected function tearDown(): void
     {
         foreach ($this->clients as $client) { $client->transactionActive = false; }
-        $this->db->setOnQuery(static function (): void {}); $this->bind([]);
-        (new ReflectionProperty(FastDb::class, 'instance'))->setValue(null, $this->previousDb);
+        parent::tearDown();
     }
 
     public static function methods(): array { return [['insert'], ['upsert']]; }

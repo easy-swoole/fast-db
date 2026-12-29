@@ -9,19 +9,14 @@ use EasySwoole\FastDb\Attributes\PrimaryKey;
 use EasySwoole\FastDb\Attributes\Property;
 use EasySwoole\FastDb\Attributes\Relate;
 use EasySwoole\FastDb\Attributes\RelationType;
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Internal\RelationPlan;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\Mysqli\QueryBuilder;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class Big5QueryTest extends TestCase
+final class Big5QueryTest extends EntityTestCase
 {
     private array $queries = [];
     private array $responses = [];
-    private mixed $previousDb;
 
     protected function setUp(): void
     {
@@ -31,18 +26,7 @@ final class Big5QueryTest extends TestCase
             $this->queries[] = [$query->getLastPrepareQuery(), $query->getLastBindParams()];
             return array_shift($this->responses);
         });
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db,
-            [Coroutine::getCid() => ['default' => $client]]);
-        $singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->previousDb = $singleton->getValue();
-        $singleton->setValue(null, $db);
-    }
-
-    protected function tearDown(): void
-    {
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue(FastDb::getInstance(), []);
-        (new ReflectionProperty(FastDb::class, 'instance'))->setValue(null, $this->previousDb);
+        $this->useEntityConnection($client);
     }
 
     public function testChunkByIdUsesQualifiedBig5ColumnAndReadsIdFromTheRawPage(): void

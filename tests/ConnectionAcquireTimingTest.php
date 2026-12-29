@@ -228,15 +228,15 @@ final class ConnectionAcquireTimingTest extends TestCase
         $db->rollback($explicit);
     }
 
-    public function testFoundRowsHasItsOwnSqlEventWithoutAnotherAcquire(): void
+    public function testTotalCountHasItsOwnSqlEventWithoutAnotherAcquire(): void
     {
         [$db, $pools, $clients] = $this->database();
         $observed = [];
         $db->setOnQuery(static function (QueryResult $result) use (&$observed): void { $observed[] = $result; });
-        $builder = (new QueryBuilder())->setQueryOption('SQL_CALC_FOUND_ROWS')->get('rows', 1);
+        $builder = (new QueryBuilder())->withTotalCount()->get('rows', 1);
         $result = $db->query($builder);
-        $count = $db->rawQuery('SELECT FOUND_ROWS() as count', connection: $result->getConnectionName());
-        $this->assertSame(['count' => 37], $count->getResultOne());
+        $count = $db->query($builder->getTotalCountBuilder(), connection: $result->getConnectionName());
+        $this->assertSame(['aggregate' => 37], $count->getResultOne());
         $this->assertSame([$result, $count], $observed);
         $this->assertSame(['connectionAcquire', 'query', 'query'], array_column($db->getQueryStack(), 'type'));
         $this->assertCount(2, $clients['default']->sql);
@@ -451,7 +451,7 @@ class AcquireTimingClient extends Connection
         $this->lastAffectRows = $this->lastInsertId = 0;
         if (str_starts_with($query, 'START TRANSACTION')) { $this->transactionActive = true; return true; }
         if (str_starts_with($query, 'COMMIT') || str_starts_with($query, 'ROLLBACK')) { $this->transactionActive = false; return true; }
-        return $query === 'SELECT FOUND_ROWS() as count' ? [['count' => 37]] : [['id' => 1]];
+        return str_starts_with($query, 'SELECT COUNT(*)') ? [['aggregate' => 37]] : [['id' => 1]];
     }
     public function beforeUse(): bool { return $this->healthCheck === null || ($this->healthCheck)(); }
 }

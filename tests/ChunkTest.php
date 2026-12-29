@@ -13,19 +13,16 @@ use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
 use RuntimeException;
-use Swoole\Coroutine;
 
-final class ChunkTest extends TestCase
+final class ChunkTest extends EntityTestCase
 {
     public function testChunkPreservesConditionsAndOutputWithoutCountingEveryPage(): void
     {
         $this->withDatabase([
             [['id' => 1, 'name' => 'one'], ['id' => 2, 'name' => 'two']],
             [['id' => 3, 'name' => 'three']],
-        ], function (array &$queries, array &$rawQueries): void {
+        ], function (array &$queries): void {
             $entity = new ChunkEntity();
             $entity->queryLimit()->where('status', 1)->orderBy('id', 'ASC')
                 ->fields(['id', 'name'])->hideFields('name')->persistFieldLimit();
@@ -35,18 +32,15 @@ final class ChunkTest extends TestCase
             }, 2);
 
             $this->assertSame([['id' => 1], ['id' => 2], ['id' => 3]], $items);
-            $this->assertSame([], $rawQueries, 'Chunk must not query FOUND_ROWS().');
             $this->assertCount(2, $queries);
-            foreach ($queries as $page => [$sql, $params, $options]) {
-                $this->assertStringNotContainsString('SQL_CALC_FOUND_ROWS', $sql);
-                $this->assertNotContains('SQL_CALC_FOUND_ROWS', $options);
+            foreach ($queries as $page => [$sql, $params]) {
                 $this->assertMatchesRegularExpression('/SELECT\s+`?id`?,\s*`?name`?\s+FROM/', $sql);
                 $this->assertMatchesRegularExpression('/WHERE\s+`status`\s*=\s*\?/', $sql);
                 $this->assertMatchesRegularExpression('/ORDER BY\s+`?id`?\s+ASC/', $sql);
                 $this->assertStringContainsString('LIMIT ' . ($page * 2) . ', 2', $sql);
                 $this->assertSame([1], $params);
             }
-            $this->assertSame([], $entity->queryLimit()->__getQueryBuilder()->getQueryOptions());
+            $this->assertFalse($entity->queryLimit()->__getQueryBuilder()->isWithTotalCount());
             $this->assertNull($entity->queryLimit()->getFields());
             $this->assertNull($entity->queryLimit()->getHideFields());
         });
@@ -56,17 +50,20 @@ final class ChunkTest extends TestCase
     {
         $this->withDatabase([
             [['id' => 1], ['id' => 2]],
+            [['aggregate' => 3]],
             [['id' => 3]],
-        ], function (array &$queries, array &$rawQueries): void {
+            [['aggregate' => 3]],
+        ], function (array &$queries): void {
             $entity = new ChunkEntity();
-            $entity->queryLimit()->limit(10, true);
+            $entity->queryLimit()->where('status', 1)->limit(10, true);
             $entity->chunk(static function (): void {}, 2);
 
-            $this->assertSame(['SELECT FOUND_ROWS() as count', 'SELECT FOUND_ROWS() as count'], $rawQueries);
-            foreach ($queries as $page => [$sql, , $options]) {
-                $this->assertStringContainsString('LIMIT ' . ($page * 2) . ', 2', $sql);
-                $this->assertContains('SQL_CALC_FOUND_ROWS', $options);
-            }
+            $this->assertCount(4, $queries);
+            $this->assertStringContainsString('LIMIT 0, 2', $queries[0][0]);
+            $this->assertStringContainsString('LIMIT 2, 2', $queries[2][0]);
+            $this->assertStringStartsWith('SELECT COUNT(*)', $queries[1][0]);
+            $this->assertSame($queries[1], $queries[3]);
+            $this->assertSame([[1], [1], [1], [1]], array_column($queries, 1));
         });
     }
 
@@ -75,7 +72,7 @@ final class ChunkTest extends TestCase
         $this->withDatabase([
             [['id' => 1], ['id' => 2]],
             [],
-        ], function (array &$queries, array &$rawQueries): void {
+        ], function (array &$queries): void {
             $ids = [];
             (new ChunkEntity())->chunk(function (ChunkEntity $item) use (&$ids): void {
                 $ids[] = $item->id;
@@ -83,7 +80,6 @@ final class ChunkTest extends TestCase
 
             $this->assertSame([1, 2], $ids);
             $this->assertCount(2, $queries);
-            $this->assertSame([], $rawQueries);
         });
     }
 
@@ -126,19 +122,18 @@ final class ChunkTest extends TestCase
 
     public function testEmptyResultDoesNotCallTheCallback(): void
     {
-        $this->withDatabase([[]], function (array &$queries, array &$rawQueries): void {
+        $this->withDatabase([[]], function (array &$queries): void {
             $called = false;
             (new ChunkEntity())->chunk(function () use (&$called): void { $called = true; }, 2);
 
             $this->assertFalse($called);
             $this->assertCount(1, $queries);
-            $this->assertSame([], $rawQueries);
         });
     }
 
     public function testFalseStopsInsideAFullPageWithoutCallingRemainingRowsOrReadingAnotherPage(): void
     {
-        $this->withDatabase([[['id' => 1], ['id' => 2], ['id' => 3]]], function (array &$queries, array &$rawQueries): void {
+        $this->withDatabase([[['id' => 1], ['id' => 2], ['id' => 3]]], function (array &$queries): void {
             $entity = new ChunkEntity();
             $entity->queryLimit()->where('status', 1)->orderBy('id', 'ASC')
                 ->fields(['id'])->hideFields('name')->persistFieldLimit();
@@ -151,13 +146,12 @@ final class ChunkTest extends TestCase
             $this->assertNull($result, 'The existing chunk() return contract remains unchanged.');
             $this->assertSame([1, 2], $seen);
             $this->assertCount(1, $queries);
-            $this->assertSame([], $rawQueries);
             $this->assertNull($entity->queryLimit()->getFields());
             $this->assertNull($entity->queryLimit()->getHideFields());
             $this->assertFalse($entity->queryLimit()->isPersistFieldLimit());
             $next = $entity->queryLimit()->__getQueryBuilder()->get($entity->tableName());
             $this->assertSame([], $next->getLastBindParams());
-            $this->assertSame([], $next->getLastQueryOptions());
+            $this->assertNull($next->getTotalCountBuilder());
             $this->assertStringNotContainsString('WHERE', $next->getLastPrepareQuery());
             $this->assertStringNotContainsString('ORDER BY', $next->getLastPrepareQuery());
             $this->assertStringNotContainsString('LIMIT', $next->getLastPrepareQuery());
@@ -169,7 +163,7 @@ final class ChunkTest extends TestCase
         $this->withDatabase([
             [['id' => 1], ['id' => 2]],
             [['id' => 3]],
-        ], function (array &$queries, array &$rawQueries): void {
+        ], function (array &$queries): void {
             $seen = [];
             $result = (new ChunkEntity())->chunk(static function (ChunkEntity $item) use (&$seen): int {
                 $seen[] = $item->id;
@@ -179,13 +173,12 @@ final class ChunkTest extends TestCase
             $this->assertNull($result);
             $this->assertSame([1, 2, 3], $seen);
             $this->assertCount(2, $queries);
-            $this->assertSame([], $rawQueries);
         });
     }
 
     public function testCallbackFailureClearsTheOriginalQueryState(): void
     {
-        $this->withDatabase([[['id' => 1]]], function (array &$queries, array &$rawQueries): void {
+        $this->withDatabase([[['id' => 1]]], function (array &$queries): void {
             $entity = new ChunkEntity();
             $entity->queryLimit()->where('status', 1)->orderBy('id', 'ASC')->fields(['id']);
             $failure = new RuntimeException('stop chunk');
@@ -197,7 +190,6 @@ final class ChunkTest extends TestCase
             }
 
             $this->assertCount(1, $queries);
-            $this->assertSame([], $rawQueries);
             $this->assertNull($entity->queryLimit()->getFields());
             $next = $entity->queryLimit()->__getQueryBuilder()->get($entity->tableName());
             $this->assertSame([], $next->getLastBindParams());
@@ -213,7 +205,7 @@ final class ChunkTest extends TestCase
     public function testNestedAllCannotReplaceTheOuterChunkPageCount(string $mode): void
     {
         $this->withDatabase([[['id'=>1],['id'=>2]], [['id'=>10]], [['id'=>3]]],
-            function (array &$queries, array &$rawQueries, FastDb $db) use ($mode): void {
+            function (array &$queries, FastDb $db) use ($mode): void {
                 $entity = new ChunkEntity();
                 $entity->queryLimit()->orderBy('id','ASC');
                 $entered = false;
@@ -228,39 +220,24 @@ final class ChunkTest extends TestCase
                 $entity->chunk(static function (ChunkEntity $row) use (&$seen): void { $seen[] = $row->id; },2);
                 $this->assertSame([1,2,3], $seen);
                 $this->assertCount(3, $queries);
-                $this->assertSame([], $rawQueries);
             });
     }
 
-    private function withDatabase(array $pages, callable $test): void
+    private function withDatabase(array $responses, callable $test): void
     {
         $queries = [];
-        $rawQueries = [];
         $client = $this->getMockBuilder(Connection::class)->disableOriginalConstructor()
             ->onlyMethods(['query', 'rawQuery', 'getLastAffectRows', 'getLastInsertId'])->getMock();
-        $client->expects($this->exactly(count($pages)))->method('query')
-            ->willReturnCallback(static function (QueryBuilder $query) use (&$pages, &$queries): array {
-                $queries[] = [$query->getLastPrepareQuery(), $query->getLastBindParams(), $query->getLastQueryOptions()];
-                return array_shift($pages);
+        $client->expects($this->exactly(count($responses)))->method('query')
+            ->willReturnCallback(static function (QueryBuilder $query) use (&$responses, &$queries): array {
+                $queries[] = [$query->getLastPrepareQuery(), $query->getLastBindParams()];
+                return array_shift($responses);
             });
-        $client->method('rawQuery')->willReturnCallback(static function (string $sql) use (&$rawQueries): array {
-            $rawQueries[] = $sql;
-            return [['count' => 3]];
-        });
+        $client->expects($this->never())->method('rawQuery');
         $client->method('getLastAffectRows')->willReturn(0);
         $client->method('getLastInsertId')->willReturn(0);
-        $db = new FastDb();
-        $connections = new ReflectionProperty(FastDb::class, 'currentConnection');
-        $connections->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
-        try {
-            $test($queries, $rawQueries, $db);
-        } finally {
-            $connections->setValue($db, []);
-            $instance->setValue(null, $original);
-        }
+        $db = $this->useEntityConnection($client);
+        $test($queries, $db);
     }
 }
 

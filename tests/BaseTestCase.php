@@ -14,22 +14,15 @@ namespace EasySwoole\FastDb\Tests;
 use EasySwoole\FastDb\Config;
 use EasySwoole\FastDb\FastDb;
 use EasySwoole\Utility\File;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
 use Swoole\Timer;
 
-class BaseTestCase extends TestCase
+class BaseTestCase extends EntityTestCase
 {
-    private ReflectionProperty $instance;
-    private mixed $previousInstance;
-
     protected function setUp(): void
     {
         parent::setUp();
 
-        $this->instance = new ReflectionProperty(FastDb::class, 'instance');
-        $this->previousInstance = $this->instance->getValue();
-        $this->instance->setValue(null, (new FastDb())->addDb(new Config(MYSQL_CONFIG)));
+        FastDb::getInstance()->addDb(new Config(MYSQL_CONFIG));
 
         // 检查测试表是否存在。
         $this->createTestTable();
@@ -42,7 +35,6 @@ class BaseTestCase extends TestCase
             FastDb::getInstance()->reset();
             Timer::clearAll();
         } finally {
-            $this->instance->setValue(null, $this->previousInstance);
             parent::tearDown();
         }
     }

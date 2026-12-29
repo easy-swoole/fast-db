@@ -13,19 +13,13 @@ use EasySwoole\FastDb\Attributes\Relate;
 use EasySwoole\FastDb\Attributes\RelationType;
 use EasySwoole\FastDb\Beans\ListResult;
 use EasySwoole\FastDb\Beans\Query;
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\Mysqli\QueryBuilder;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class RequiredWhereTest extends TestCase
+final class RequiredWhereTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $originalInstance = null;
     private PDO $database;
     private array $queries = [];
 
@@ -57,20 +51,7 @@ final class RequiredWhereTest extends TestCase
         });
         $client->method('getLastAffectRows')->willReturnCallback(static function () use (&$affected): int { return $affected; });
         $client->method('getLastInsertId')->willReturn(0);
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db, [Coroutine::getCid() => ['default' => $client]]);
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->originalInstance = $this->singleton->getValue();
-        $this->singleton->setValue(null, $db);
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->singleton !== null) {
-            $connections = new ReflectionProperty(FastDb::class, 'currentConnection');
-            $connections->setValue($this->singleton->getValue(), []);
-            $this->singleton->setValue(null, $this->originalInstance);
-        }
+        $this->useEntityConnection($client);
     }
 
     public static function orSources(): array

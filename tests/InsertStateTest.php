@@ -22,16 +22,11 @@ use InvalidArgumentException;
 use JsonException;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
 use RuntimeException;
-use Swoole\Coroutine;
 use Throwable;
 
-final class InsertStateTest extends TestCase
+final class InsertStateTest extends EntityTestCase
 {
-    private ReflectionProperty $singleton;
-    private mixed $previous;
     private FastDb $db;
     private InsertStateConnection $client;
 
@@ -42,21 +37,9 @@ final class InsertStateTest extends TestCase
         $pdo->exec('CREATE TABLE insert_state (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, score INTEGER DEFAULT 0, payload TEXT, moment TEXT, items TEXT)');
         $this->client = new InsertStateConnection($pdo);
         $this->client->connectionName = 'default';
-        $this->db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, [Coroutine::getCid() => ['default' => $this->client]]);
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->previous = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
+        $this->db = $this->useEntityConnection($this->client);
         InsertStateList::$valueCalls = 0;
         InsertStateList::$failEncoding = false;
-    }
-
-    protected function tearDown(): void
-    {
-        if (!isset($this->singleton)) { return; }
-        $this->db->setOnQuery(static function (): void {});
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->previous);
     }
 
     public static function observerModes(): array { return [['global'], ['entity']]; }

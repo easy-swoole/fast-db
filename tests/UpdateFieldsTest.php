@@ -4,16 +4,12 @@ declare(strict_types=1);
 
 namespace EasySwoole\FastDb\Tests;
 
-use EasySwoole\FastDb\FastDb;
 use EasySwoole\FastDb\Mysql\Connection;
 use EasySwoole\FastDb\Tests\Model\User;
 use EasySwoole\Mysqli\QueryBuilder;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
-use Swoole\Coroutine;
 
-final class UpdateFieldsTest extends TestCase
+final class UpdateFieldsTest extends EntityTestCase
 {
     #[DataProvider('fieldSelections')]
     public function testUpdateIncludesOnlySelectedChangedFields(?array $fields, array $expectedFields): void
@@ -39,20 +35,12 @@ final class UpdateFieldsTest extends TestCase
                     return true;
                 }))->willReturn(true);
         }
-        $db = new FastDb();
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($db, [Coroutine::getCid() => ['default' => $connection]]);
+        $this->useEntityConnection($connection);
 
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
-        $instance->setValue(null, $db);
-        try {
-            $user = new User(['id' => 1, 'name' => 'old', 'score' => 1, 'status' => 1]);
-            $user->setData(['name' => 'new', 'score' => 2]);
-            $user->queryLimit()->fields($fields);
-            $this->assertTrue($user->update());
-        } finally {
-            $instance->setValue(null, $original);
-        }
+        $user = new User(['id' => 1, 'name' => 'old', 'score' => 1, 'status' => 1]);
+        $user->setData(['name' => 'new', 'score' => 2]);
+        $user->queryLimit()->fields($fields);
+        $this->assertTrue($user->update());
     }
 
     public static function fieldSelections(): array

@@ -14,13 +14,12 @@ use EasySwoole\Mysqli\Exception\Exception;
 use EasySwoole\Mysqli\Protocol\Connection as ProtocolConnection;
 use EasySwoole\Mysqli\QueryBuilder;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
 use Swoole\Coroutine\Socket;
 
-final class PaginationObserverTest extends TestCase
+final class PaginationObserverTest extends EntityTestCase
 {
     public function testFastDbExecutesOnlyTheSuppliedSqlEvenWithTheTotalOption(): void
     {
@@ -28,14 +27,15 @@ final class PaginationObserverTest extends TestCase
             $events = [];
             $db->setOnQuery(static function (QueryResult $result) use (&$events): void { $events[] = $result; });
             $builder = (new QueryBuilder())->withTotalCount()->get('sample', 1, ['id']);
-            $this->queuePage($peer);
+            $this->queueResult($peer, 'id', 7);
 
             $result = $db->query($builder);
 
             $this->assertSame([['id' => 7]], $result->getResult());
             $this->assertSame([$result], $events);
             $this->assertCount(1, $db->getQueryStack());
-            $this->assertStringContainsString('SQL_CALC_FOUND_ROWS', $this->commands($peer, 3)[0]);
+            $this->assertNotNull($builder->getTotalCountBuilder());
+            $this->assertSame("\x16" . $builder->getLastPrepareQuery(), $this->commands($peer, 3)[0]);
             $this->assertNextQuerySucceeds($db, $peer);
             $this->assertSame("\x03DO 1", $this->commands($peer, 1)[0]);
         });
@@ -46,23 +46,32 @@ final class PaginationObserverTest extends TestCase
         $this->withConnection(function (FastDb $db, Socket $peer): void {
             $events = [];
             $db->setOnQuery(function (QueryResult $result) use ($db, &$events): void {
-                $isCount = $result->getRawSql() !== null;
+                $isCount = str_starts_with($result->getLastPrepareQuery(), 'SELECT COUNT(*)');
+                $this->assertNull($result->getRawSql());
                 $events[] = $isCount ? 'global-count' : 'global-main';
                 $this->assertCount($isCount ? 2 : 1, $db->getQueryStack());
                 $this->assertSame('reporting', $result->getConnectionName());
             });
             $entity = $this->page();
-            $entity->setOnQuery(static function () use (&$events): void { $events[] = 'entity-main'; });
-            $this->queuePage($peer);
-            $this->textRows($peer, 'count', 37);
+            $entity->setOnQuery(static function () use ($db, &$events): void {
+                $events[] = 'entity-main';
+                $db->selectConnection('other');
+            });
+            $this->queueResult($peer, 'id', 7);
+            $this->queueResult($peer, 'aggregate', 37);
 
             $list = $entity->all();
 
             $this->assertSame([['id' => 7]], $list->list());
             $this->assertSame(37, $list->totalCount());
             $this->assertSame(['global-main', 'entity-main', 'global-count'], $events);
-            $this->assertSame([null, 'SELECT FOUND_ROWS() as count'], array_column($db->getQueryStack(), 'rawQuery'));
-            $this->assertSame("\x03SELECT FOUND_ROWS() as count", $this->commands($peer, 4)[3]);
+            $this->assertSame('other', $db->selectConnection());
+            $this->assertSame(['reporting', 'reporting'], array_column($db->getQueryStack(), 'connectionName'));
+            $this->assertSame([null, null], array_column($db->getQueryStack(), 'rawQuery'));
+            $commands = $this->commands($peer, 6);
+            $this->assertSame("\x16" . $db->getQueryStack(0)->getLastPrepareQuery(), $commands[0]);
+            $this->assertSame("\x16" . $db->getQueryStack(1)->getLastPrepareQuery(), $commands[3]);
+            $this->assertStringStartsWith("\x16SELECT COUNT(*)", $commands[3]);
         }, 'reporting');
     }
 
@@ -77,7 +86,7 @@ final class PaginationObserverTest extends TestCase
             $entity = $this->page();
             if ($observer === 'global') { $db->setOnQuery($callback); }
             else { $entity->setOnQuery($callback); }
-            $this->queuePage($peer);
+            $this->queueResult($peer, 'id', 7);
 
             try { $entity->all(); $this->fail('Expected observer failure'); }
             catch (RuntimeException $error) { $this->assertSame($failure, $error); }
@@ -111,18 +120,19 @@ final class PaginationObserverTest extends TestCase
         $this->withConnection(function (FastDb $db, Socket $peer): void {
             $failure = new RuntimeException('count observer failed');
             $db->setOnQuery(function (QueryResult $result) use ($failure): void {
-                if ($result->getRawSql() === 'SELECT FOUND_ROWS() as count') {
-                    $this->assertSame(['count' => 37], $result->getResultOne());
+                if (str_starts_with($result->getLastPrepareQuery(), 'SELECT COUNT(*)')) {
+                    $this->assertSame(['aggregate' => 37], $result->getResultOne());
                     throw $failure;
                 }
             });
-            $this->queuePage($peer);
-            $this->textRows($peer, 'count', 37);
+            $this->queueResult($peer, 'id', 7);
+            $this->queueResult($peer, 'aggregate', 37);
 
             try { $this->page()->all(); $this->fail('Expected observer failure'); }
             catch (RuntimeException $error) { $this->assertSame($failure, $error); }
 
-            $this->assertSame([null, 'SELECT FOUND_ROWS() as count'], array_column($db->getQueryStack(), 'rawQuery'));
+            $this->assertCount(2, $db->getQueryStack());
+            $this->assertStringStartsWith('SELECT COUNT(*)', $db->getQueryStack(-1)->getLastPrepareQuery());
             $this->assertNull($db->getQueryStack(-1)->exception);
             $this->assertNextQuerySucceeds($db, $peer);
         });
@@ -133,7 +143,7 @@ final class PaginationObserverTest extends TestCase
         $this->withConnection(function (FastDb $db, Socket $peer): void {
             $events = [];
             $db->setOnQuery(static function (QueryResult $result) use (&$events): void { $events[] = $result; });
-            $this->queuePage($peer);
+            $this->queueResult($peer, 'id', 7);
             $this->reply($peer, "\xff" . pack('v', 1064) . '#42000count failed', 1);
 
             try { $this->page()->all(); $this->fail('Expected count SQL error'); }
@@ -143,7 +153,9 @@ final class PaginationObserverTest extends TestCase
                 $this->assertSame($error, $events[1]->getException());
             }
 
-            $this->assertSame([null, 'SELECT FOUND_ROWS() as count'], array_map(static fn(QueryResult $result) => $result->getRawSql(), $events));
+            $this->assertCount(2, $events);
+            $this->assertStringStartsWith('SELECT COUNT(*)', $events[1]->getLastPrepareQuery());
+            $this->assertSame($events[1]->getLastPrepareQuery(), $db->getQueryStack(-1)->getLastPrepareQuery());
             $this->assertSame([['id' => 7]], $events[0]->getResult());
             $this->assertNull($events[0]->getException());
             $this->assertNextQuerySucceeds($db, $peer);
@@ -169,16 +181,9 @@ final class PaginationObserverTest extends TestCase
             $state = (new ReflectionProperty($protocol, 'state'))->getValue($protocol); $state->established(); $state->applyServerStatus(2);
             $connection = new Connection($config); $connection->connectionName = $name;
             (new ReflectionProperty(Client::class, 'mysqlClient'))->setValue($connection, $protocol);
-            $db = (new FastDb())->configureQueryStack(true)->selectConnection($name);
-            $current = new ReflectionProperty(FastDb::class, 'currentConnection');
-            $current->setValue($db, [Coroutine::getCid() => [$name => $connection]]);
-            $instance = new ReflectionProperty(FastDb::class, 'instance');
-            $previous = $instance->getValue();
-            $instance->setValue(null, $db);
+            $db = $this->useEntityConnection($connection, $name)->configureQueryStack(true)->selectConnection($name);
             try { $test($db, $peer); }
             finally {
-                $instance->setValue(null, $previous);
-                $current->setValue($db, []);
                 $connection->close();
                 $peer->close();
             }
@@ -186,18 +191,20 @@ final class PaginationObserverTest extends TestCase
         if (Coroutine::getCid() < 0) { Coroutine\run($check); } else { $check(); }
     }
 
-    private function queuePage(Socket $peer): void
+    private function queueResult(Socket $peer, string $name, int $value): void
     {
+        // 数据查询和统计查询都经过预处理，依次返回 prepare 元数据和 execute 的二进制行。
+        $column = $this->column($name);
         $this->reply($peer, "\0" . pack('VvvCv', 7, 1, 0, 0, 0), 1);
-        $this->reply($peer, $this->column('id'), 2); $this->reply($peer, "\xfe\0\0\x02\0", 3);
-        $this->reply($peer, "\1", 1); $this->reply($peer, $this->column('id'), 2); $this->reply($peer, "\xfe\0\0\x02\0", 3);
-        $this->reply($peer, "\0\0" . pack('P', 7), 4); $this->reply($peer, "\xfe\0\0\x02\0", 5);
+        $this->reply($peer, $column, 2);
+        $this->reply($peer, "\xfe\0\0\x02\0", 3);
+        $this->reply($peer, "\1", 1);
+        $this->reply($peer, $column, 2);
+        $this->reply($peer, "\xfe\0\0\x02\0", 3);
+        $this->reply($peer, "\0\0" . pack('P', $value), 4);
+        $this->reply($peer, "\xfe\0\0\x02\0", 5);
     }
-    private function textRows(Socket $peer, string $name, int $value): void
-    {
-        $this->reply($peer, "\1", 1); $this->reply($peer, $this->column($name), 2); $this->reply($peer, "\xfe\0\0\x02\0", 3);
-        $value = (string) $value; $this->reply($peer, chr(strlen($value)) . $value, 4); $this->reply($peer, "\xfe\0\0\x02\0", 5);
-    }
+
     private function column(string $name): string
     {
         $packet = ''; foreach (['def', '', '', '', $name, $name] as $part) { $packet .= chr(strlen($part)) . $part; }

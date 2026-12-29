@@ -13,11 +13,10 @@ use EasySwoole\FastDb\Tests\Model\User;
 use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 
-final class ConnectionNameTest extends TestCase
+final class ConnectionNameTest extends EntityTestCase
 {
     public static function invalidRegistrationNames(): array
     {
@@ -112,35 +111,30 @@ final class ConnectionNameTest extends TestCase
 
     public function testEntityFailureCallbackKeepsOriginatingConnectionName(): void
     {
-        $instance = new ReflectionProperty(FastDb::class, 'instance');
-        $original = $instance->getValue();
         $client = $this->createStub(Connection::class);
         $db = $this->database($client);
         $failure = new RuntimeException('original SQL failure');
         $client->method('query')->willThrowException($failure);
-        $instance->setValue(null, $db);
         $entityResult = null;
+        $db->setOnQuery(static function () use ($db): void {
+            $db->selectConnection('other');
+        });
+        $user = new User();
+        $user->setOnQuery(static function (QueryResult $result) use (&$entityResult): void { $entityResult = $result; });
         try {
-            $db->setOnQuery(static function () use ($db): void {
-                $db->selectConnection('other');
-            });
-            $user = new User();
-            $user->setOnQuery(static function (QueryResult $result) use (&$entityResult): void { $entityResult = $result; });
-            try {
-                $user->all();
-                $this->fail('Expected SQL failure');
-            } catch (RuntimeException $error) {
-                $this->assertSame($failure, $error);
-            }
-            $this->assertSame('actual', $entityResult->getConnectionName());
-            $this->assertSame('actual', $db->getQueryStack(-1)->connectionName);
-            $this->assertSame($failure, $entityResult->getException());
-        } finally { $instance->setValue(null, $original); }
+            $user->all();
+            $this->fail('Expected SQL failure');
+        } catch (RuntimeException $error) {
+            $this->assertSame($failure, $error);
+        }
+        $this->assertSame('actual', $entityResult->getConnectionName());
+        $this->assertSame('actual', $db->getQueryStack(-1)->connectionName);
+        $this->assertSame($failure, $entityResult->getException());
     }
 
     private function database(Connection $client): FastDb
     {
-        $db = (new FastDb())->addDb(new Config(), 'actual')->addDb(new Config(), 'other')
+        $db = FastDb::getInstance()->addDb(new Config(), 'actual')->addDb(new Config(), 'other')
             ->selectConnection('actual')->configureQueryStack(true);
         $pool = $this->createStub(Pool::class);
         $pool->method('getObj')->willReturn($client);

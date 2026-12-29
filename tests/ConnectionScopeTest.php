@@ -15,17 +15,14 @@ use EasySwoole\Mysqli\QueryBuilder;
 use InvalidArgumentException;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use RuntimeException;
 use Swoole\Coroutine;
 use Throwable;
 use stdClass;
 
-final class ConnectionScopeTest extends TestCase
+final class ConnectionScopeTest extends EntityTestCase
 {
-    private ?ReflectionProperty $singleton = null;
-    private mixed $originalInstance = null;
     private FastDb $db;
     private array $connections = [];
     private array $events = [];
@@ -33,7 +30,7 @@ final class ConnectionScopeTest extends TestCase
     protected function setUp(): void
     {
         if (!extension_loaded('pdo_sqlite')) { $this->markTestSkipped('SQLite verifies scope connection routing without MySQL.'); }
-        $this->db = new FastDb();
+        $this->db = FastDb::getInstance();
         foreach (['a', 'b', 'c'] as $name) {
             $database = new PDO('sqlite::memory:', options: [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
             $database->exec('CREATE TABLE scope_events (id INTEGER PRIMARY KEY, label TEXT)');
@@ -46,17 +43,6 @@ final class ConnectionScopeTest extends TestCase
         (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, [Coroutine::getCid() => $this->connections]);
         (new ReflectionProperty(FastDb::class, 'selectConnection'))->setValue($this->db, [Coroutine::getCid() => 'a']);
         $this->db->setOnQuery(function (QueryResult $result): void { $this->events[] = $result; });
-        $this->singleton = new ReflectionProperty(FastDb::class, 'instance');
-        $this->originalInstance = $this->singleton->getValue();
-        $this->singleton->setValue(null, $this->db);
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->singleton === null) { return; }
-        $this->db->setOnQuery(static function (): void {});
-        (new ReflectionProperty(FastDb::class, 'currentConnection'))->setValue($this->db, []);
-        $this->singleton->setValue(null, $this->originalInstance);
     }
 
     private function marker(): string { return $this->db->rawQuery('SELECT value FROM scope_marker')->getResultOne()['value']; }
